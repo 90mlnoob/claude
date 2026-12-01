@@ -149,6 +149,38 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
             "results": results, "errors": errors}
 
 
+
+def sync_nifty50_history(*, from_date: date, to_date: date, engine=None) -> dict[str, Any]:
+    """Fetch and upsert NIFTY 50 history through nselib as the canonical RS benchmark."""
+    try:
+        from nselib import capital_market  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError("nselib is required. Install with: pip install -e '.[data]'") from exc
+    engine = engine or make_engine()
+    frame = capital_market.index_data(
+        index="NIFTY 50",
+        from_date=from_date.strftime("%d-%m-%Y"),
+        to_date=to_date.strftime("%d-%m-%Y"),
+    )
+    rows = normalize_index_history(frame)
+    if not rows:
+        raise RuntimeError("nselib returned no NIFTY 50 history")
+    with tempfile.NamedTemporaryFile("w", newline="", suffix=".csv", encoding="utf-8", delete=False) as handle:
+        writer = csv.DictWriter(handle, fieldnames=["date", "open", "high", "low", "close", "volume", "turnover"])
+        writer.writeheader()
+        writer.writerows(rows)
+        temp_path = Path(handle.name)
+    try:
+        imported = import_index_file(
+            engine, temp_path, index_code="NIFTY_50",
+            index_name="Nifty 50", is_benchmark=True,
+        )
+    finally:
+        temp_path.unlink(missing_ok=True)
+    return {"index_code": "NIFTY_50", "from_date": from_date.isoformat(),
+            "to_date": to_date.isoformat(), **imported}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Sync official NSE sector-index OHLCV via nselib")
     parser.add_argument("--from-date", required=True, help="YYYY-MM-DD")
