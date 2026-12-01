@@ -84,7 +84,7 @@ vcp:
 market_regime:
   breadth_moving_averages_days: [50, 150, 200]
   new_high_low_lookback_days: 252
-  indices: [NIFTY_50]
+  indices: [NIFTY_50, NIFTY_500, NIFTY_MIDCAP_150, NIFTY_SMALLCAP_250]
 
 ipo:
   mainboard_and_sme_separate: true
