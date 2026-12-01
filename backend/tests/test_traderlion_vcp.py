@@ -66,3 +66,17 @@ def test_vcp_breakout_uses_prior_pivot_not_current_day_high():
     assert result["status"] == "BREAKOUT"
     pivot_condition = next(c for c in result["conditions"] if c["name"] == "price_near_pivot")
     assert pivot_condition["value"] > 0
+
+
+def test_traderlion_known_failure_is_fail_even_if_another_condition_is_unknown():
+    snapshot = {
+        "rs_percentile": 51.78,
+        "relative_strength_63": -2.0,
+        "relative_strength_126": 3.0,
+        "relative_strength_252": 4.0,
+    }
+    result = evaluate_rs_leadership(snapshot, prior_percentile=None)
+    assert result["status"] == "FAIL"
+    assert any(c["passed"] is False for c in result["conditions"])
+    assert any(c["passed"] is None for c in result["conditions"])
+
