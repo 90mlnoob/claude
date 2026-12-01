@@ -1,0 +1,122 @@
+app:
+  environment: local
+  market_universe: NSE
+  execution_mode: manual_only
+
+portfolio:
+  base_capital_inr: 1000000
+  risk_per_trade_pct: 1.0
+  max_risk_per_trade_pct: 1.0
+  max_open_positions: 8             # provisional; validate against portfolio preferences
+  max_portfolio_heat_pct: 6.0       # provisional aggregate open-stop risk limit
+  max_sector_exposure_pct: 30.0     # provisional guardrail
+
+universe:
+  include_mainboard: true
+  include_sme: true
+  analyze_sme_separately: true
+  minimum_history_sessions_for_standard_template: 200
+  minimum_history_sessions_for_rs_12m: 240
+  minimum_average_daily_turnover_inr: 20000000  # provisional ₹2 crore filter; calibrate
+
+scoring:
+  weights:
+    market_condition: 10
+    sector_strength: 10
+    minervini_trend_template: 15
+    relative_strength: 20
+    can_slim_fundamentals: 15
+    price_volume: 10
+    vcp_base_quality: 15
+    risk_reward: 5
+  bands:
+    highest_priority: 85
+    strong: 75
+    watchlist: 65
+  missing_data_policy: renormalize_available_components_and_show_coverage
+  hard_gates:
+    require_valid_price_data: true
+    require_minimum_liquidity: true
+    reject_non_positive_risk_reward: true
+    reject_if_stop_not_below_entry_for_long: true
+
+minervini:
+  sma_short_days: 50
+  sma_intermediate_days: 150
+  sma_long_days: 200
+  minimum_gain_from_52w_low_pct: 25
+  maximum_distance_from_52w_high_pct: 25
+  long_ma_slope_lookback_days: 20
+  minimum_rs_percentile: 70
+
+weinstein:
+  moving_average_weeks: 30
+  slope_lookback_weeks: 4
+  use_weekly_close: true
+  stage_2_min_slope_4w_pct: 1.0
+  stage_4_max_slope_4w_pct: -1.0
+  near_ma_band_pct: 3.0
+  stage_1_max_distance_from_52w_high_pct: -20.0
+  minimum_weekly_history_bars: 34
+
+relative_strength:
+  benchmark: NIFTY_500
+  periods_days: [63, 126, 252]
+  weighted_periods: [0.2, 0.3, 0.5]
+  compare_sector_index: true
+  detect_52w_rs_high: true
+  detect_all_time_rs_high: true
+  leadership_percentile: 80
+  require_positive_63_126_252: true
+
+vcp:
+  mandatory_by_default: false
+  min_contractions: 2
+  max_contractions: 5
+  contraction_must_shrink: true
+  use_atr_and_range_contraction: true
+  volume_dryup_lookback_days: 10
+  contraction_window_sessions: 10
+  max_distance_below_pivot_pct: 5
+  volume_dryup_ratio: 0.70
+  breakout_volume_multiple: 1.5
+
+market_regime:
+  breadth_moving_averages_days: [50, 150, 200]
+  new_high_low_lookback_days: 252
+  indices: [NIFTY_50, NIFTY_500, NIFTY_MIDCAP_150, NIFTY_SMALLCAP_250]
+
+ipo:
+  mainboard_and_sme_separate: true
+  require_minimum_listing_history_days: 20
+  mark_insufficient_history_explicitly: true
+
+data:
+  frequency: daily_eod
+  adjusted_and_raw_prices_separate: true
+  retain_source_and_ingestion_timestamp: true
+  fail_screen_if_stale: true
+  max_staleness_trading_sessions: 1
+
+indicators:
+  price_basis: RAW  # Until corporate-action adjustment factors are validated.
+  moving_averages_days: [20, 50, 100, 150, 200]
+  weekly_moving_average_weeks: 30
+  weekly_slope_lookback_weeks: 4
+  rsi_period: 14
+  macd: [12, 26, 9]
+  atr_period: 14
+  high_low_lookback_sessions: 252
+  volume_average_sessions: 20
+  relative_strength_periods: [63, 126, 252]
+  relative_strength_weights: [0.2, 0.3, 0.5]
+  relative_strength_max_stale_start_days: 7
+  minimum_rs_universe_for_percentile: 2
+
+backtesting:
+  round_trip_cost_pct: 0.5  # All-in estimated friction for one completed buy + sell, not per leg.
+  max_holding_sessions: 40
+  stop_atr_multiple: 2.0
+  reward_risk: 2.0
+  max_positions: 8
+  max_portfolio_heat_pct: 6.0

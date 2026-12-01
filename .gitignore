@@ -1,0 +1,24 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+*.db
+*.sqlite3
+data/raw/
+data/processed/
+data/vendor/
+node_modules/
+.next/
+dist/
+build/
+.env
+*.csv
+*.zip
+*.parquet
+
+# Download staging is temporary; canonical source payloads are persisted in SQL.
+data/powernse/

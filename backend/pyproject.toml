@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "indian-market-intelligence"
+version = "0.1.0"
+description = "Local-first NSE stock screening and trade-planning platform"
+requires-python = ">=3.13"
+dependencies = [
+  "fastapi>=0.115,<1.0",
+  "uvicorn[standard]>=0.30,<1.0",
+  "pydantic>=2.8,<3.0",
+  "pydantic-settings>=2.4,<3.0",
+  "PyYAML>=6.0,<7.0",
+  "SQLAlchemy>=2.0,<3.0",
+  "PyMySQL>=1.1,<2.0",
+  "python-dotenv>=1.0,<2.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0,<9.0", "httpx>=0.27,<1.0", "ruff>=0.6,<1.0"]
+quant = ["numpy>=2.0,<3.0", "pandas>=2.2,<3.0", "scipy>=1.13,<2.0"]
+data = ["powernse>=0.7.0,<0.8", "nselib>=2.5.1,<3"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"

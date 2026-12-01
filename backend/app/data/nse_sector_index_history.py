@@ -1,0 +1,169 @@
+"""Import official NSE sector-index daily OHLCV using nselib.
+
+Index constituent snapshots come from nselib.indices; historical index bars come
+from nselib.capital_market.index_data. The importer persists through the existing
+market_indices/index_ohlcv pipeline and is safe to rerun for overlapping dates.
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import re
+import sys
+import tempfile
+from datetime import date, datetime
+from pathlib import Path
+from typing import Any
+
+from app.data.benchmark_data import import_index_file
+from app.data.bhavcopy import make_engine
+
+
+def _key(value: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(value or "").strip().lower()).strip()
+
+
+def _records(frame: Any) -> list[dict[str, Any]]:
+    if frame is None:
+        return []
+    if hasattr(frame, "reset_index"):
+        try:
+            frame = frame.reset_index()
+        except Exception:
+            pass
+    if hasattr(frame, "to_dict"):
+        try:
+            return [dict(x) for x in frame.to_dict(orient="records")]
+        except TypeError:
+            pass
+    if isinstance(frame, list):
+        return [dict(x) for x in frame if isinstance(x, dict)]
+    raise TypeError(f"Unsupported nselib index history result: {type(frame).__name__}")
+
+
+def _date_value(value: Any) -> str:
+    if hasattr(value, "strftime"):
+        return value.strftime("%Y-%m-%d")
+    raw = str(value).strip()
+    for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%b-%y"):
+        try:
+            return datetime.strptime(raw[:11], fmt).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+    raise ValueError(f"Unrecognized index date: {raw}")
+
+
+def _number(value: Any, *, required: bool = False):
+    if value is None or str(value).strip() in {"", "-", "NA", "N/A", "nan"}:
+        if required:
+            raise ValueError("Required OHLC field is missing")
+        return None
+    return float(str(value).replace(",", "").replace("₹", "").strip())
+
+
+def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
+    rows = _records(frame)
+    output = []
+    aliases = {
+        "date": ("index date", "date", "trade date", "timestamp", "index"),
+        "open": ("open index value", "open", "open index"),
+        "high": ("high index value", "high", "high index"),
+        "low": ("low index value", "low", "low index"),
+        "close": ("closing index value", "close index value", "close", "index value", "closing value"),
+        "volume": ("volume", "shares traded", "total traded quantity"),
+        "turnover": ("turnover rs cr", "turnover rs cr ", "turnover", "turnover rs crore"),
+    }
+    for raw in rows:
+        normalized = {_key(k): v for k, v in raw.items()}
+        # Date can be a named index column after reset_index().
+        selected = {field: next((normalized.get(_key(alias)) for alias in names
+                                 if normalized.get(_key(alias)) is not None), None)
+                    for field, names in aliases.items()}
+        if selected["date"] is None:
+            continue
+        opn = _number(selected["open"], required=True)
+        high = _number(selected["high"], required=True)
+        low = _number(selected["low"], required=True)
+        close = _number(selected["close"], required=True)
+        if min(opn, high, low, close) <= 0 or low > min(opn, close) or high < max(opn, close) or low > high:
+            raise ValueError(f"Invalid OHLC values for {_date_value(selected['date'])}")
+        turnover = _number(selected["turnover"])
+        turnover_header = next((_key(alias) for alias in aliases["turnover"]
+                                if normalized.get(_key(alias)) is not None), "")
+        if turnover is not None and ("cr" in turnover_header or "crore" in turnover_header):
+            # NSE historical index data commonly reports turnover in Rs. Crore.
+            turnover *= 10_000_000
+        output.append({
+            "date": _date_value(selected["date"]), "open": opn, "high": high,
+            "low": low, "close": close,
+            "volume": int(_number(selected["volume"])) if selected["volume"] is not None else "",
+            "turnover": turnover if turnover is not None else "",
+        })
+    unique = {r["date"]: r for r in output}
+    return [unique[k] for k in sorted(unique)]
+
+
+def _index_code(index_name: str) -> str:
+    slug = re.sub(r"[^A-Z0-9]+", "_", index_name.upper()).strip("_")
+    return slug if slug.startswith("NIFTY") else f"NIFTY_{slug}"
+
+
+def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
+                              index_names: list[str] | None = None) -> dict[str, Any]:
+    try:
+        from nselib import capital_market, indices  # type: ignore
+    except ImportError as exc:
+        raise RuntimeError("nselib is required. Install with: pip install -e '.[data]'") from exc
+    engine = engine or make_engine()
+    names = index_names
+    if names is None:
+        names = list(indices.index_list(index_category="SectoralIndices"))
+    results, errors = [], []
+    for name in names:
+        try:
+            frame = capital_market.index_data(
+                index=name,
+                from_date=from_date.strftime("%d-%m-%Y"),
+                to_date=to_date.strftime("%d-%m-%Y"),
+            )
+            rows = normalize_index_history(frame)
+            if not rows:
+                raise ValueError("No historical index rows returned")
+            with tempfile.NamedTemporaryFile("w", newline="", suffix=".csv", encoding="utf-8", delete=False) as handle:
+                writer = csv.DictWriter(handle, fieldnames=["date", "open", "high", "low", "close", "volume", "turnover"])
+                writer.writeheader()
+                writer.writerows(rows)
+                temp_path = Path(handle.name)
+            try:
+                imported = import_index_file(engine, temp_path, index_code=_index_code(name),
+                                             index_name=name, is_benchmark=False)
+            finally:
+                temp_path.unlink(missing_ok=True)
+            results.append({"index_name": name, "index_code": _index_code(name), **imported})
+        except Exception as exc:
+            errors.append({"index_name": name, "error": str(exc)[:500]})
+    if not results:
+        raise RuntimeError("No sector index history imported. " + "; ".join(e["index_name"] + ": " + e["error"] for e in errors[:5]))
+    return {"from_date": from_date.isoformat(), "to_date": to_date.isoformat(),
+            "indices_imported": len(results), "indices_failed": len(errors),
+            "results": results, "errors": errors}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Sync official NSE sector-index OHLCV via nselib")
+    parser.add_argument("--from-date", required=True, help="YYYY-MM-DD")
+    parser.add_argument("--to-date", default=date.today().isoformat(), help="YYYY-MM-DD")
+    parser.add_argument("--indices", default=None, help="Optional comma-separated exact NSE sector index names")
+    args = parser.parse_args()
+    try:
+        names = [x.strip() for x in args.indices.split(",") if x.strip()] if args.indices else None
+        result = sync_sector_index_history(from_date=date.fromisoformat(args.from_date),
+                                           to_date=date.fromisoformat(args.to_date), index_names=names)
+        print(result)
+    except Exception as exc:
+        print(f"Sector index history sync failed: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
+if __name__ == "__main__":
+    main()

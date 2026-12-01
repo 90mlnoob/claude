@@ -1,0 +1,1 @@
+"""Volatility Contraction Pattern screening."""
