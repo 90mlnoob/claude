@@ -162,7 +162,7 @@ def compute_and_store(
     start: date | None = None,
     end: date | None = None,
     series: str = "EQ",
-    benchmark_code: str = "NIFTY_500",
+    benchmark_code: str = "NIFTY_50",
     price_basis: str = "RAW",
     batch_size: int = 1000,
 ) -> dict[str, Any]:
