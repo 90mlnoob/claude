@@ -60,7 +60,7 @@ weinstein:
   minimum_weekly_history_bars: 34
 
 relative_strength:
-  benchmark: NIFTY_500
+  benchmark: NIFTY_50
   periods_days: [63, 126, 252]
   weighted_periods: [0.2, 0.3, 0.5]
   compare_sector_index: true
@@ -84,7 +84,7 @@ vcp:
 market_regime:
   breadth_moving_averages_days: [50, 150, 200]
   new_high_low_lookback_days: 252
-  indices: [NIFTY_50, NIFTY_500, NIFTY_MIDCAP_150, NIFTY_SMALLCAP_250]
+  indices: [NIFTY_50]
 
 ipo:
   mainboard_and_sme_separate: true
