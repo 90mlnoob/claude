@@ -163,7 +163,7 @@ def calculate_symbol_indicators(
     benchmark_bars: Iterable[dict[str, Any]] = (),
     *,
     rs_periods: tuple[int, ...] = (63, 126, 252),
-    benchmark_code: str | None = "NIFTY_500",
+    benchmark_code: str | None = "NIFTY_50",
 ) -> list[dict[str, Any]]:
     """Calculate all supported indicators for one symbol/series history."""
     if not bars:
