@@ -35,7 +35,9 @@ def evaluate_rs_leadership(snapshot: dict[str, Any], *, prior_percentile: float 
     unknown = sum(c["passed"] is None for c in conditions)
     failed = sum(c["passed"] is False for c in conditions)
     passed = sum(c["passed"] is True for c in conditions)
-    status = "NOT_EVALUABLE" if unknown else ("PASS" if not failed else "FAIL")
+    # A known mandatory failure is decisive even when another condition is unknown.
+    # Reserve NOT_EVALUABLE for cases with no known failing condition.
+    status = "FAIL" if failed else ("NOT_EVALUABLE" if unknown else "PASS")
     return {"strategy_code": STRATEGY_CODE, "status": status,
             "score": round(100*passed/len(conditions), 2), "stage": None,
             "conditions": conditions,
