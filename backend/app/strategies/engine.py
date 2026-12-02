@@ -193,9 +193,12 @@ def compute_strategies(
         read_conn = engine.connect().execution_options(stream_results=True)
         bar_read_conn = (engine.connect().execution_options(stream_results=True)
                          if "VCP" in selected else None)
+        result = None
+        bar_result = None
         try:
             logger.info("Strategy evaluation: streaming technical-indicator history%s", " and raw OHLCV for VCP" if bar_read_conn is not None else "")
             result = read_conn.execute(stmt)
+            bar_result = None
             bar_groups = None
             current_bar_group = None
             if bar_read_conn is not None:
@@ -206,11 +209,10 @@ def compute_strategies(
                 bar_result = bar_read_conn.execute(bar_stmt)
                 bar_groups = iter(groupby(bar_result.mappings(), key=lambda row: row["symbol"]))
                 current_bar_group = next(bar_groups, None)
-            with engine.begin() as write_conn:
-                batch: list[dict[str, Any]] = []
-                symbols_processed = 0
-                rows_flushed = 0
-                for (symbol, row_series), grouped in groupby(
+            batch: list[dict[str, Any]] = []
+            symbols_processed = 0
+            rows_flushed = 0
+            for (symbol, row_series), grouped in groupby(
                     result.mappings(), key=lambda row: (row["symbol"], row["series"])
                 ):
                     history = [dict(row) for row in grouped]
@@ -226,7 +228,6 @@ def compute_strategies(
                             symbol_bars = [dict(row) for row in current_bar_group[1]]
                             current_bar_group = next(bar_groups, None)
                     bar_index_by_date = {bar["trade_date"]: i for i, bar in enumerate(symbol_bars)}
-                    prior_rs_index = max(0, 20)
                     for index, snapshot in enumerate(history):
                         trade_date = snapshot["trade_date"]
                         if start and trade_date < start:
@@ -307,16 +308,46 @@ def compute_strategies(
                                 "calculation_version": evaluation["calculation_version"],
                                 "calculated_at": now,
                             })
-                            if len(batch) >= batch_size:
+                        if len(batch) >= batch_size:
+                            # Flush only after all strategies for this snapshot have been
+                            # appended, so persisted run counters match committed signals.
+                            with engine.begin() as write_conn:
                                 _upsert_signals(write_conn, batch)
-                                rows_flushed += len(batch)
-                                logger.info("Strategy write progress: signals_written=%s, symbols_processed=%s", rows_flushed, symbols_processed)
-                                batch.clear()
-                if batch:
+                                for checkpoint_name in selected:
+                                    checkpoint = summaries[checkpoint_name]
+                                    write_conn.execute(update(strategy_runs).where(
+                                        strategy_runs.c.id == run_ids[checkpoint_name]
+                                    ).values(
+                                        rows_evaluated=checkpoint["rows_evaluated"],
+                                        pass_count=checkpoint["pass_count"],
+                                        fail_count=checkpoint["fail_count"],
+                                        not_evaluable_count=checkpoint["not_evaluable_count"],
+                                        status_counts=dict(checkpoint["status_counts"]),
+                                    ))
+                            rows_flushed += len(batch)
+                            logger.info("Strategy write progress: signals_committed=%s, symbols_processed=%s", rows_flushed, symbols_processed)
+                            batch.clear()
+            if batch:
+                with engine.begin() as write_conn:
                     _upsert_signals(write_conn, batch)
-                    rows_flushed += len(batch)
-                    logger.info("Strategy final signal batch written: signals_written=%s", rows_flushed)
+                    for checkpoint_name in selected:
+                        checkpoint = summaries[checkpoint_name]
+                        write_conn.execute(update(strategy_runs).where(
+                            strategy_runs.c.id == run_ids[checkpoint_name]
+                        ).values(
+                            rows_evaluated=checkpoint["rows_evaluated"],
+                            pass_count=checkpoint["pass_count"],
+                            fail_count=checkpoint["fail_count"],
+                            not_evaluable_count=checkpoint["not_evaluable_count"],
+                            status_counts=dict(checkpoint["status_counts"]),
+                        ))
+                rows_flushed += len(batch)
+                logger.info("Strategy final signal batch committed: signals_committed=%s", rows_flushed)
         finally:
+            if result is not None:
+                result.close()
+            if bar_result is not None:
+                bar_result.close()
             read_conn.close()
             if bar_read_conn is not None:
                 bar_read_conn.close()
