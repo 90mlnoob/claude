@@ -308,25 +308,25 @@ def compute_strategies(
                                 "calculation_version": evaluation["calculation_version"],
                                 "calculated_at": now,
                             })
-                    if len(batch) >= batch_size:
-                        # Flush only after all strategies for this snapshot have been
-                        # appended, so persisted run counters match committed signals.
-                        with engine.begin() as write_conn:
-                            _upsert_signals(write_conn, batch)
-                            for checkpoint_name in selected:
-                                checkpoint = summaries[checkpoint_name]
-                                write_conn.execute(update(strategy_runs).where(
-                                    strategy_runs.c.id == run_ids[checkpoint_name]
-                                ).values(
-                                    rows_evaluated=checkpoint["rows_evaluated"],
-                                    pass_count=checkpoint["pass_count"],
-                                    fail_count=checkpoint["fail_count"],
-                                    not_evaluable_count=checkpoint["not_evaluable_count"],
-                                    status_counts=dict(checkpoint["status_counts"]),
-                                ))
-                        rows_flushed += len(batch)
-                        logger.info("Strategy write progress: signals_committed=%s, symbols_processed=%s", rows_flushed, symbols_processed)
-                        batch.clear()
+                        if len(batch) >= batch_size:
+                            # Flush only after all strategies for this snapshot have been
+                            # appended, so persisted run counters match committed signals.
+                            with engine.begin() as write_conn:
+                                _upsert_signals(write_conn, batch)
+                                for checkpoint_name in selected:
+                                    checkpoint = summaries[checkpoint_name]
+                                    write_conn.execute(update(strategy_runs).where(
+                                        strategy_runs.c.id == run_ids[checkpoint_name]
+                                    ).values(
+                                        rows_evaluated=checkpoint["rows_evaluated"],
+                                        pass_count=checkpoint["pass_count"],
+                                        fail_count=checkpoint["fail_count"],
+                                        not_evaluable_count=checkpoint["not_evaluable_count"],
+                                        status_counts=dict(checkpoint["status_counts"]),
+                                    ))
+                            rows_flushed += len(batch)
+                            logger.info("Strategy write progress: signals_committed=%s, symbols_processed=%s", rows_flushed, symbols_processed)
+                            batch.clear()
             if batch:
                 with engine.begin() as write_conn:
                     _upsert_signals(write_conn, batch)
