@@ -59,3 +59,47 @@ def test_weinstein_insufficient_history_is_not_evaluable():
     })
     assert result["status"] == "NOT_EVALUABLE"
     assert result["stage"] is None
+
+
+
+def test_minervini_unknown_conditions_include_specific_missing_input_reasons():
+    snapshot = {
+        "close": 150, "sma_50": 140, "sma_150": 130, "sma_200": 120,
+        "pct_above_52w_low": 45, "pct_from_52w_high": -8,
+        "rs_percentile": None, "relative_strength_63": -2,
+        "relative_strength_126": -4, "relative_strength_252": None,
+    }
+    result = evaluate_minervini(snapshot, sma_200_20_sessions_ago=118)
+    rs_condition = next(c for c in result["conditions"] if c["name"] == "relative_strength_percentile")
+    assert result["status"] == "NOT_EVALUABLE"
+    assert rs_condition["reason_code"] == "MISSING_RS_COMPONENT"
+    assert rs_condition["missing_inputs"] == ["relative_strength_252"]
+
+
+def test_traderlion_rs_reports_missing_reference_component_without_changing_status():
+    from app.strategies.traderlion.relative_strength import evaluate_rs_leadership
+
+    result = evaluate_rs_leadership({
+        "rs_percentile": None,
+        "relative_strength_63": -2,
+        "relative_strength_126": -4,
+        "relative_strength_252": None,
+    }, prior_percentile=None)
+    percentile = next(c for c in result["conditions"] if c["name"] == "rs_percentile")
+    positive = next(c for c in result["conditions"] if c["name"] == "positive_rs_63_126_252")
+    assert result["status"] == "NOT_EVALUABLE"
+    assert percentile["reason_code"] == "MISSING_RS_COMPONENT"
+    assert positive["missing_inputs"] == ["relative_strength_252"]
+
+
+def test_traderlion_rs_reports_missing_cross_sectional_percentile_separately():
+    from app.strategies.traderlion.relative_strength import evaluate_rs_leadership
+
+    result = evaluate_rs_leadership({
+        "rs_percentile": None,
+        "relative_strength_63": 2,
+        "relative_strength_126": 4,
+        "relative_strength_252": 8,
+    }, prior_percentile=None)
+    percentile = next(c for c in result["conditions"] if c["name"] == "rs_percentile")
+    assert percentile["reason_code"] == "MISSING_RS_PERCENTILE"
