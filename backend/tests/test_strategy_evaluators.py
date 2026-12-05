@@ -73,7 +73,7 @@ def test_minervini_unknown_conditions_include_specific_missing_input_reasons():
     rs_condition = next(c for c in result["conditions"] if c["name"] == "relative_strength_percentile")
     assert result["status"] == "NOT_EVALUABLE"
     assert rs_condition["reason_code"] == "MISSING_RS_COMPONENT"
-    assert rs_condition["missing_inputs"] == ["rs_percentile"]
+    assert rs_condition["missing_inputs"] == ["relative_strength_252"]
 
 
 def test_traderlion_rs_reports_missing_reference_component_without_changing_status():
