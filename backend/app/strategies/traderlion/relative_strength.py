@@ -21,17 +21,31 @@ def evaluate_rs_leadership(snapshot: dict[str, Any], *, prior_percentile: float 
     percentile = _num(snapshot, "rs_percentile")
     rs63, rs126, rs252 = (_num(snapshot, f"relative_strength_{p}") for p in (63, 126, 252))
     periods = [rs63, rs126, rs252]
-    positive = None if any(v is None for v in periods) else all(v > 0 for v in periods)
+    missing_periods = [f"relative_strength_{p}" for p, value in zip((63, 126, 252), periods) if value is None]
+    positive = None if missing_periods else all(v > 0 for v in periods)
     rising = None if percentile is None or prior_percentile is None else percentile >= prior_percentile
+
+    percentile_reason = None
+    if percentile is None:
+        percentile_reason = "MISSING_RS_COMPONENT" if missing_periods else "MISSING_RS_PERCENTILE"
+    rank_reason = ("MISSING_CURRENT_RS_PERCENTILE" if percentile is None
+                   else "MISSING_PRIOR_RS_PERCENTILE") if rising is None else None
+
     conditions = [
         {"name": "rs_percentile", "value": percentile, "threshold": f">= {minimum_percentile:.1f}",
-         "passed": None if percentile is None else percentile >= minimum_percentile},
+         "passed": None if percentile is None else percentile >= minimum_percentile,
+         **({"reason_code": percentile_reason,
+             "missing_inputs": missing_periods or ["rs_percentile"]} if percentile is None else {})},
         {"name": "rs_rank_not_falling", "value": None if rising is None else round(percentile-prior_percentile, 3),
-         "threshold": "current percentile >= prior 20-session percentile", "passed": rising},
+         "threshold": "current percentile >= prior 20-session percentile", "passed": rising,
+         **({"reason_code": rank_reason,
+             "missing_inputs": (["rs_percentile"] if percentile is None else ["prior_rs_percentile"])} if rising is None else {})},
     ]
     if require_positive_periods:
         conditions.append({"name": "positive_rs_63_126_252", "value": periods,
-                           "threshold": "all three relative returns > 0%", "passed": positive})
+                           "threshold": "all three relative returns > 0%", "passed": positive,
+                           **({"reason_code": "MISSING_RS_COMPONENT",
+                               "missing_inputs": missing_periods} if positive is None else {})})
     unknown = sum(c["passed"] is None for c in conditions)
     failed = sum(c["passed"] is False for c in conditions)
     passed = sum(c["passed"] is True for c in conditions)
