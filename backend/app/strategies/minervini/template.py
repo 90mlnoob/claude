@@ -63,6 +63,11 @@ def evaluate_minervini(
     pct_low = _number(snapshot, "pct_above_52w_low")
     pct_high = _number(snapshot, "pct_from_52w_high")
     rs_pct = _number(snapshot, "rs_percentile")
+    missing_rs_components = [
+        f"relative_strength_{period}"
+        for period in (63, 126, 252)
+        if _number(snapshot, f"relative_strength_{period}") is None
+    ]
 
     conditions = [
         _criterion(
@@ -90,7 +95,7 @@ def evaluate_minervini(
             None if sma200 is None or sma_200_20_sessions_ago is None else sma200 > sma_200_20_sessions_ago,
             "The 200-day average must be rising over approximately one trading month.",
             missing_inputs=[key for key, value in (("sma_200", sma200), ("sma_200_20_sessions_ago", sma_200_20_sessions_ago)) if value is None],
-            reason_code="MISSING_SMA_200_LOOKBACK",
+            reason_code=("MISSING_SMA_200" if sma200 is None else "INSUFFICIENT_SMA_200_LOOKBACK"),
         ),
         _criterion(
             "sma_50_above_sma_150_and_200",
@@ -134,8 +139,8 @@ def evaluate_minervini(
             f">= {minimum_rs_percentile:.1f}",
             None if rs_pct is None else rs_pct >= minimum_rs_percentile,
             "Cross-sectional relative-strength percentile must meet the configured threshold.",
-            missing_inputs=["rs_percentile"] if rs_pct is None else [],
-            reason_code=("MISSING_RS_COMPONENT" if any(snapshot.get(f"relative_strength_{p}") is None for p in (63, 126, 252)) else "MISSING_RS_PERCENTILE"),
+            missing_inputs=(missing_rs_components or ["rs_percentile"]) if rs_pct is None else [],
+            reason_code=("MISSING_RS_COMPONENT" if missing_rs_components else "MISSING_RS_PERCENTILE"),
         ),
     ]
 
