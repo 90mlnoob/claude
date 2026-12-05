@@ -295,11 +295,11 @@ def morning_report(as_of: date | None = None, series: str = "EQ"):
         signal_counts={}
         top_signals={}
         for code in strategy_codes:
-            rows=conn.execute(select(signals.c.symbol,signals.c.status,signals.c.score,signals.c.explanation).where(
+            rows=conn.execute(select(signals.c.symbol,signals.c.status,signals.c.score,signals.c.explanation,signals.c.conditions_json).where(
                 signals.c.strategy_code==code,signals.c.series==series.upper(),signals.c.signal_date==latest).order_by(signals.c.score.desc()).limit(20)).mappings().all()
             signal_counts[code]={"rows":len(rows),"statuses":{}}
             for row in rows: signal_counts[code]["statuses"][row["status"]]=signal_counts[code]["statuses"].get(row["status"],0)+1
-            top_signals[code]=[{"symbol":r["symbol"],"status":r["status"],"score":float(r["score"]) if r["score"] is not None else None,"explanation":r["explanation"]} for r in rows]
+            top_signals[code]=[{"symbol":r["symbol"],"status":r["status"],"score":float(r["score"]) if r["score"] is not None else None,"explanation":r["explanation"],"conditions":r["conditions_json"]} for r in rows]
     try: regime=market_regime(as_of=latest,series=series)
     except HTTPException as exc: regime={"regime":"NOT_EVALUABLE","detail":exc.detail}
     try: sectors=sector_rotation(as_of=latest)
