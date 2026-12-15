@@ -220,10 +220,12 @@ def test_rs_blue_dots_includes_universe_symbols_with_no_price_rows(monkeypatch):
     from sqlalchemy import create_engine, insert
     from sqlalchemy.pool import StaticPool
     from app.api import routes
-    from app.indicators.engine import metadata, indicator_snapshots, index_ohlcv
+    from app.data.bhavcopy import metadata as market_metadata
+    from app.indicators.engine import metadata as indicator_metadata, indicator_snapshots, index_ohlcv
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
-    metadata.create_all(engine)
+    market_metadata.create_all(engine)
+    indicator_metadata.create_all(engine)
     start = date(2025, 1, 1)
     benchmark = [{
         "trade_date": start + timedelta(days=i), "index_code": "NIFTY_50",
