@@ -9,6 +9,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from datetime import date, datetime, timezone
 from typing import Any, Iterable
 
@@ -187,8 +188,36 @@ def fetch_nselib_constituents(categories: Iterable[str]) -> tuple[list[dict[str,
             continue
         for name in names:
             try:
-                frame = indices.constituent_stock_list(index_category=category, index_name=name)
-                rows = normalize_constituents(frame, index_name=str(name), category=category, snapshot_date=today)
+                # Some listed indices (notably India VIX) have no constituent
+                # CSV in nselib's configuration. They are valid indices, but
+                # are not constituent universes and must not be requested.
+                index_data = getattr(indices, "index_data", None)
+                if index_data is not None:
+                    config = index_data.get_class(category)
+                    constituent_url = config.index_constituent_list_urls.get(name)
+                    if not constituent_url:
+                        continue
+
+                # NSE can occasionally serve a transient/inconsistent CSV.
+                # Retry pandas parser failures; never skip malformed rows or
+                # silently accept a partial constituent file.
+                import pandas as pd
+
+                frame = None
+                for attempt in range(3):
+                    try:
+                        frame = indices.constituent_stock_list(
+                            index_category=category, index_name=name
+                        )
+                        break
+                    except pd.errors.ParserError:
+                        if attempt == 2:
+                            raise
+                        time.sleep(0.5 * (attempt + 1))
+
+                rows = normalize_constituents(
+                    frame, index_name=str(name), category=category, snapshot_date=today
+                )
                 if not rows:
                     errors.append({"category": category, "index": str(name), "error": "No EQ constituent rows returned"})
                     continue
