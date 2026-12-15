@@ -852,6 +852,28 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
         stock_rows, benchmark_rows, as_of=latest,
         lookback_sessions=lookback_sessions, active_sessions=active_sessions,
     )
+    benchmark_dates = {row["trade_date"] for row in benchmark_rows}
+    raw_stock_counts = {}
+    matched_counts = {}
+    for row in stock_rows:
+        symbol = str(row["symbol"])
+        raw_stock_counts[symbol] = raw_stock_counts.get(symbol, 0) + 1
+        if row["trade_date"] in benchmark_dates and row["close"] is not None and float(row["close"]) > 0:
+            matched_counts[symbol] = matched_counts.get(symbol, 0) + 1
+    matched_values = sorted(matched_counts.get(symbol, 0) for symbol in raw_stock_counts)
+    matched_summary = {
+        "symbols_with_stock_rows": len(raw_stock_counts),
+        "symbols_with_any_matched_sessions": sum(1 for value in matched_values if value > 0),
+        "symbols_with_required_sessions": sum(1 for value in matched_values if value >= required_sessions),
+        "min_matched_sessions": matched_values[0] if matched_values else 0,
+        "median_matched_sessions": matched_values[len(matched_values) // 2] if matched_values else 0,
+        "max_matched_sessions": matched_values[-1] if matched_values else 0,
+        "sample_symbols": [
+            {"symbol": symbol, "stock_rows": raw_stock_counts.get(symbol, 0),
+             "matched_sessions": matched_counts.get(symbol, 0)}
+            for symbol in list(raw_stock_counts)[:10]
+        ],
+    }
     status_counts = {
         status: sum(1 for row in results if row["status"] == status)
         for status in ("BLUE_DOT", "INACTIVE", "NOT_EVALUABLE")
@@ -882,6 +904,7 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
             "benchmark_sessions": len(benchmark_rows),
             "required_benchmark_sessions": required_sessions,
             "stock_rows_loaded": len(stock_rows),
+            "matched_session_coverage": matched_summary,
             "not_evaluable_count": status_counts["NOT_EVALUABLE"],
             "universe_note": "The calculation covers the latest indicator-snapshot universe, not every NSE listing. Suspended, newly listed or sparse-history symbols may be NOT_EVALUABLE.",
         },
