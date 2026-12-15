@@ -163,96 +163,44 @@ def test_chunked_fetch_handles_single_requested_date():
     assert api.calls[0][2] == target
 
 
-import io
-import json
-
-from app.data.nse_sector_index_history import (
-    fetch_niftyindices_history_in_chunks,
-    _niftyindices_index_name,
-)
+from app.data.nse_sector_index_history import _nselib_index_api_name
 
 
-def test_niftyindices_fallback_parses_official_ohlc_response():
-    calls = []
-
-    def fake_opener(request, timeout):
-        calls.append((request, timeout))
-        payload = {
-            "d": json.dumps([{
-                "INDEX_NAME": "NIFTY CHEMICALS",
-                "HistoricalDate": "15 Dec 2026",
-                "OPEN": "29792.00",
-                "HIGH": "29800.90",
-                "LOW": "29545.65",
-                "CLOSE": "29650.30",
-            }])
-        }
-        return io.BytesIO(json.dumps(payload).encode("utf-8"))
-
-    rows, chunks = fetch_niftyindices_history_in_chunks(
-        "Nifty Chemicals",
-        from_date=date(2026, 12, 15),
-        to_date=date(2026, 12, 15),
-        opener=fake_opener,
+def test_nselib_index_name_encodes_ampersand_for_query_parameter():
+    assert _nselib_index_api_name("Nifty MidSmall IT & Telecom") == (
+        "NIFTY MIDSMALL IT %26 TELECOM"
     )
 
-    assert chunks == 1
-    assert rows == [{
-        "date": "2026-12-15",
-        "open": 29792.0,
-        "high": 29800.9,
-        "low": 29545.65,
-        "close": 29650.3,
-        "volume": "",
-        "turnover": "",
-    }]
-    request, timeout = calls[0]
-    assert request.full_url.endswith("getHistoricaldatatabletoString")
-    assert timeout == 45
-    assert "'name':'NIFTY CHEMICALS'" in json.loads(request.data)["cinfo"]
+
+def test_nselib_index_name_normalizes_oil_and_gas_alias():
+    assert _nselib_index_api_name("Nifty Oil and Gas") == "NIFTY OIL %26 GAS"
 
 
-def test_niftyindices_fallback_splits_multi_year_ranges():
-    calls = []
-
-    def fake_opener(request, timeout):
-        calls.append(request)
-        return io.BytesIO(json.dumps({"d": "[]"}).encode("utf-8"))
-
-    rows, chunks = fetch_niftyindices_history_in_chunks(
-        "Nifty Oil and Gas",
-        from_date=date(2025, 1, 1),
-        to_date=date(2026, 12, 15),
-        opener=fake_opener,
-    )
-
-    assert rows == []
-    assert chunks == 2
-    assert len(calls) == 2
-    assert "'name':'NIFTY OIL & GAS'" in json.loads(calls[0].data)["cinfo"]
+def test_nselib_index_name_leaves_simple_names_unchanged():
+    assert _nselib_index_api_name("Nifty Healthcare") == "NIFTY HEALTHCARE"
 
 
-def test_niftyindices_fallback_does_not_fill_missing_ohlc_from_close():
-    def fake_opener(request, timeout):
-        payload = {"d": json.dumps([{
-            "INDEX_NAME": "NIFTY CHEMICALS",
-            "HistoricalDate": "15 Dec 2026",
-            "OPEN": "-",
-            "HIGH": "29800.90",
-            "LOW": "29545.65",
-            "CLOSE": "29650.30",
-        }])}
-        return io.BytesIO(json.dumps(payload).encode("utf-8"))
 
-    with pytest.raises(ValueError, match="Required OHLC field is missing"):
-        fetch_niftyindices_history_in_chunks(
-            "Nifty Chemicals",
-            from_date=date(2026, 12, 15),
-            to_date=date(2026, 12, 15),
-            opener=fake_opener,
-        )
+def test_normalize_preserves_rows_with_missing_ohlc_for_audited_import_rejection():
+    rows = normalize_index_history([
+        {
+            "TIMESTAMP": "15-DEC-2026",
+            "OPEN_INDEX_VAL": None,
+            "HIGH_INDEX_VAL": 102.0,
+            "LOW_INDEX_VAL": 99.0,
+            "CLOSE_INDEX_VAL": 101.0,
+        },
+        {
+            "TIMESTAMP": "16-DEC-2026",
+            "OPEN_INDEX_VAL": 100.0,
+            "HIGH_INDEX_VAL": 102.0,
+            "LOW_INDEX_VAL": 99.0,
+            "CLOSE_INDEX_VAL": 101.0,
+        },
+    ])
+
+    assert len(rows) == 2
+    assert rows[0]["open"] is None
+    assert rows[1]["open"] == 100.0
 
 
-def test_niftyindices_names_map_known_nselib_display_names():
-    assert _niftyindices_index_name("Nifty500 Healthcare") == "NIFTY500 HEALTHCARE"
-    assert _niftyindices_index_name("Nifty MidSmall IT & Telecom") == "NIFTY MIDSMALL IT & TELECOM"
