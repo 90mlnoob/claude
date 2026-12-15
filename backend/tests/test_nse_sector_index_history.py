@@ -26,3 +26,83 @@ def test_normalize_nselib_index_data_columns():
             "turnover": 95079500000.0,
         }
     ]
+
+
+from datetime import date, datetime, timedelta
+
+import pytest
+
+from app.data.nse_sector_index_history import fetch_index_history_in_chunks
+
+
+def _api_row(day):
+    return {
+        "TIMESTAMP": day.strftime("%d-%b-%Y").upper(),
+        "OPEN_INDEX_VAL": 100.0,
+        "HIGH_INDEX_VAL": 102.0,
+        "LOW_INDEX_VAL": 99.0,
+        "CLOSE_INDEX_VAL": 101.0,
+        "TRADED_QTY": 1000,
+        "TURN_OVER": 1.0,
+    }
+
+
+class _FakeIndexApi:
+    def __init__(self, *, empty_windows=()):
+        self.calls = []
+        self.empty_windows = set(empty_windows)
+
+    def index_data(self, *, index, from_date, to_date):
+        start = datetime.strptime(from_date, "%d-%m-%Y").date()
+        end = datetime.strptime(to_date, "%d-%m-%Y").date()
+        self.calls.append((index, start, end))
+        if (start, end) in self.empty_windows:
+            return []
+        rows = []
+        day = start
+        while day <= end:
+            if day.weekday() < 5:
+                rows.append(_api_row(day))
+            day += timedelta(days=1)
+        # Reproduce the observed upstream behaviour: one request cannot
+        # return more than 70 records, even when a much longer range is asked.
+        return rows[:70]
+
+
+def test_chunked_fetch_collects_full_year_beyond_upstream_70_row_limit():
+    api = _FakeIndexApi()
+    rows, chunks = fetch_index_history_in_chunks(
+        api, index_name="Nifty Auto",
+        from_date=date(2025, 1, 1), to_date=date(2025, 12, 31),
+    )
+
+    assert chunks >= 7
+    assert len(rows) > 240
+    assert rows[0]["date"] == "2025-01-01"
+    assert rows[-1]["date"] == "2025-12-31" or rows[-1]["date"] == "2025-12-30"
+    assert len({row["date"] for row in rows}) == len(rows)
+    assert all((end - start).days <= 60 for _, start, end in api.calls)
+
+
+def test_chunked_fetch_rejects_empty_window_after_history_started():
+    api = _FakeIndexApi()
+    first_start = date(2025, 1, 1)
+    first_end = date(2025, 3, 1)
+    api.empty_windows.add((first_end + timedelta(days=1), first_end + timedelta(days=60)))
+
+    with pytest.raises(ValueError, match="no history returned for window"):
+        fetch_index_history_in_chunks(
+            api, index_name="Nifty Auto",
+            from_date=first_start, to_date=date(2025, 6, 30),
+        )
+
+
+def test_chunked_fetch_allows_pre_inception_empty_windows():
+    api = _FakeIndexApi()
+    api.empty_windows.add((date(2025, 1, 1), date(2025, 3, 1)))
+    rows, _ = fetch_index_history_in_chunks(
+        api, index_name="New Sector Index",
+        from_date=date(2025, 1, 1), to_date=date(2025, 6, 30),
+    )
+    assert rows
+    assert rows[0]["date"] >= "2025-03-02"
