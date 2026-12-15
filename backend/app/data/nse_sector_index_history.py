@@ -64,14 +64,18 @@ def _number(value: Any, *, required: bool = False):
 def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
     rows = _records(frame)
     output = []
+    # nselib's capital_market.index_data() currently exposes NSE's
+    # canonical column names (TIMESTAMP, OPEN_INDEX_VAL, HIGH_INDEX_VAL,
+    # LOW_INDEX_VAL, CLOSE_INDEX_VAL, TRADED_QTY, TURN_OVER). Keep the
+    # human-readable aliases too because older nselib releases used them.
     aliases = {
         "date": ("index date", "date", "trade date", "timestamp", "index"),
-        "open": ("open index value", "open", "open index"),
-        "high": ("high index value", "high", "high index"),
-        "low": ("low index value", "low", "low index"),
-        "close": ("closing index value", "close index value", "close", "index value", "closing value"),
-        "volume": ("volume", "shares traded", "total traded quantity"),
-        "turnover": ("turnover rs cr", "turnover rs cr ", "turnover", "turnover rs crore"),
+        "open": ("open index value", "open index val", "open", "open index"),
+        "high": ("high index value", "high index val", "high", "high index"),
+        "low": ("low index value", "low index val", "low", "low index"),
+        "close": ("closing index value", "close index value", "close index val", "close", "index value", "closing value"),
+        "volume": ("volume", "shares traded", "total traded quantity", "traded qty"),
+        "turnover": ("turnover rs cr", "turnover rs cr ", "turnover rs crore", "turnover", "turn over"),
     }
     for raw in rows:
         normalized = {_key(k): v for k, v in raw.items()}
