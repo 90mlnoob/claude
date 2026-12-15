@@ -158,13 +158,13 @@ def normalize_constituents(frame: Any, *, index_name: str, category: str,
     return list(unique.values())
 
 
-def fetch_nselib_constituents(categories: Iterable[str]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def fetch_nselib_constituents(categories: Iterable[str], *, snapshot_date: date | None = None) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Fetch current members using documented nselib indices APIs."""
     try:
         from nselib import indices  # type: ignore
     except ImportError as exc:
         raise RuntimeError("nselib is not installed. Run: pip install 'nselib>=2.5.1,<3'") from exc
-    today = date.today()
+    today = snapshot_date or date.today()
     all_rows: list[dict[str, Any]] = []
     errors: list[dict[str, str]] = []
     for category in categories:
@@ -249,15 +249,17 @@ def persist_snapshot(engine, rows: list[dict[str, Any]], *, categories: list[str
             "errors": errors, "status": "PARTIAL" if errors else "SUCCEEDED"}
 
 
-def sync_nse_universe(*, categories: list[str] | None = None, engine=None) -> dict[str, Any]:
+def sync_nse_universe(*, categories: list[str] | None = None, engine=None,
+                      snapshot_date: date | None = None) -> dict[str, Any]:
     categories = categories or ["SectoralIndices", "BroadMarketIndices"]
-    rows, errors = fetch_nselib_constituents(categories)
+    snapshot_date = snapshot_date or date.today()
+    rows, errors = fetch_nselib_constituents(categories, snapshot_date=snapshot_date)
     symbols: list[dict[str, Any]] = []
     try:
         from nselib import capital_market  # type: ignore
         frame = capital_market.equity_list()
         raw_rows = _records(frame)
-        today = date.today()
+        today = snapshot_date
         for raw in raw_rows:
             normalized = {_key(k): v for k, v in raw.items()}
             symbol = next((normalized.get(k) for k in ("symbol", "trading symbol", "ticker") if normalized.get(k)), None)
@@ -294,7 +296,8 @@ def sync_nse_universe(*, categories: list[str] | None = None, engine=None) -> di
     if not rows and not symbols:
         detail = "; ".join(f"{e['category']}/{e['index']}: {e['error']}" for e in errors[:5])
         raise RuntimeError("NSE constituent sync returned no members. " + detail)
-    return persist_snapshot(engine or make_engine(), rows, categories=categories, errors=errors, symbols=symbols)
+    return persist_snapshot(engine or make_engine(), rows, categories=categories, errors=errors,
+                            snapshot_date=snapshot_date, symbols=symbols)
 
 
 def main() -> None:
