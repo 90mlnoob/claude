@@ -20,7 +20,8 @@ from sqlalchemy import func, select
 
 from app.data.bhavcopy import daily_ohlcv, latest_market_date, make_engine, run_range
 from app.data.benchmark_data import index_ohlcv
-from app.data.nse_sector_index_history import sync_nifty50_history
+from app.data.nse_sector_index_history import sync_nifty50_history, sync_sector_index_history
+from app.data.nse_universe_sync import sync_nse_universe
 from app.indicators.engine import indicator_snapshots
 from app.screening.run import run_pipeline
 from app.strategies.engine import strategy_signals
@@ -120,7 +121,49 @@ def run_daily(*, batch_size: int = 250, end_date: date | None = None) -> dict[st
         "covers_latest_eq_date": latest_benchmark >= latest_eq,
     }
 
-    # 3. Calculate only the latest EQ session. The indicator engine still reads
+
+    # 3. Refresh NSE sector constituents and sector-index OHLC history.
+    # This enrichment is non-blocking so NSE sector endpoint failures do not
+    # prevent the core EQ/benchmark screening pipeline from completing.
+    sector_sync_report: dict[str, Any] = {"status": "NOT_RUN"}
+    try:
+        logger.info("Stage 3/7: syncing NSE sector and broad-market constituent snapshots")
+        sector_sync_report["constituents"] = sync_nse_universe(
+            categories=["SectoralIndices", "BroadMarketIndices"], engine=engine
+        )
+    except Exception as exc:
+        logger.warning("NSE constituent sync failed; continuing core pipeline: %s", exc)
+        sector_sync_report["constituents"] = {"status": "FAILED", "error": str(exc)[:1000]}
+
+    try:
+        with engine.connect() as conn:
+            latest_sector = conn.execute(
+                select(func.max(index_ohlcv.c.trade_date)).where(
+                    index_ohlcv.c.index_code.like("NIFTY_%"),
+                    index_ohlcv.c.index_code != "NIFTY_50",
+                )
+            ).scalar_one_or_none()
+        sector_start = (
+            max(date(2000, 1, 1), latest_sector - timedelta(days=10))
+            if latest_sector else latest_eq - timedelta(days=500)
+        )
+        logger.info("Stage 3/7: syncing NSE sector-index history from %s", sector_start)
+        sector_sync_report["index_history"] = sync_sector_index_history(
+            from_date=sector_start, to_date=latest_eq, engine=engine
+        )
+    except Exception as exc:
+        logger.warning("Sector index history sync failed; continuing core pipeline: %s", exc)
+        sector_sync_report["index_history"] = {"status": "FAILED", "error": str(exc)[:1000]}
+
+    constituent_status = sector_sync_report["constituents"].get("status", "SUCCEEDED")
+    history_errors = sector_sync_report["index_history"].get("indices_failed", 0)
+    sector_sync_report["status"] = (
+        "SUCCEEDED" if constituent_status == "SUCCEEDED" and history_errors == 0
+        else "PARTIAL"
+    )
+    report["stages"]["sector_data_sync"] = sector_sync_report
+
+    # 4. Calculate only the latest EQ session. The indicator engine still reads
     # historical bars for warm-up, but persists only this requested output date.
     logger.info("Stage 3/5: calculating latest-session indicators for %s", latest_eq)
     pipeline = run_pipeline(
@@ -132,7 +175,7 @@ def run_daily(*, batch_size: int = 250, end_date: date | None = None) -> dict[st
     )
     report["stages"]["screening_pipeline"] = pipeline
 
-    # 4. Verify exact-date indicator and signal coverage, not just MAX(date).
+    # 5. Verify exact-date indicator and signal coverage, not just MAX(date).
     logger.info("Stage 4/5: validating indicator and strategy outputs for %s", latest_eq)
     with engine.connect() as conn:
         indicator_count = conn.execute(
@@ -173,7 +216,7 @@ def run_daily(*, batch_size: int = 250, end_date: date | None = None) -> dict[st
             "and validation details in this report."
         )
 
-    # 5. Final freshness gate.
+    # 6. Final freshness gate.
     final_eq, _ = _latest_and_count(
         engine, daily_ohlcv, daily_ohlcv.c.trade_date,
         daily_ohlcv.c.series == "EQ",
