@@ -48,3 +48,15 @@ def test_blue_dot_requires_full_lookback():
     stocks, benchmark = _rows()
     result = calculate_blue_dots(stocks[:100], benchmark[:100])
     assert result[0]["status"] == "NOT_EVALUABLE"
+
+
+def test_not_evaluable_exposes_partial_history_without_zero_fallbacks():
+    stocks, benchmark = _rows()
+    result = calculate_blue_dots(stocks[:40], benchmark[:40])
+    row = result[0]
+    assert row["status"] == "NOT_EVALUABLE"
+    assert row["matched_sessions"] == 40
+    assert row["required_sessions"] == 261
+    assert row["price_close"] == 100.0
+    assert row["price_lookback_high"] == 100.0
+    assert row["rs_line"] == 1.0
