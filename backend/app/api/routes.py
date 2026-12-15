@@ -801,12 +801,13 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
         )
         if as_of:
             benchmark_stmt = benchmark_stmt.where(index_ohlcv.c.trade_date <= as_of)
+        required_sessions = lookback_sessions + active_sessions - 1
         benchmark_rows = conn.execute(
-            benchmark_stmt.order_by(index_ohlcv.c.trade_date.desc()).limit(lookback_sessions)
+            benchmark_stmt.order_by(index_ohlcv.c.trade_date.desc()).limit(required_sessions)
         ).mappings().all()
         benchmark_rows = list(reversed([dict(row) for row in benchmark_rows]))
-        if len(benchmark_rows) < lookback_sessions:
-            raise HTTPException(422, "Insufficient benchmark history for requested RS lookback")
+        if len(benchmark_rows) < required_sessions:
+            raise HTTPException(422, "Insufficient benchmark history for requested RS lookback and active window")
         latest = benchmark_rows[-1]["trade_date"]
         first_date = benchmark_rows[0]["trade_date"]
         stock_rows = conn.execute(
@@ -825,7 +826,7 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
     return {
         "as_of": latest.isoformat(),
         "benchmark": _benchmark_index_code(),
-        "definition": "RS line (stock close / NIFTY 50 close) reaches a rolling 252-session high within the active window while stock price remains below its own 252-session high.",
+        "definition": "RS line (stock close / NIFTY 50 close) makes a rolling lookback-session high within the active window while stock price remains below its own rolling lookback-session high.",
         "lookback_sessions": lookback_sessions,
         "active_sessions": active_sessions,
         "count": len(blue_dots),
