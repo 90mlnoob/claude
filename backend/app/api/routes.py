@@ -781,38 +781,65 @@ def nse_equity_universe(snapshot_date: date | None = None, traded_within_days: i
 
 @router.get("/api/v1/market/rs-blue-dots", tags=["market-context"])
 def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
-                 lookback_sessions: int = 252, limit: int = 100):
-    """Find early RS-line leaders before price reaches its own 52-week high."""
+                 lookback_sessions: int = 252, limit: int = 100,
+                 offset: int = 0, include_inactive: bool = False):
+    """Find early RS-line leaders, using only the current stored EQ indicator universe."""
     from sqlalchemy import select, func
     from app.data.bhavcopy import daily_ohlcv
-    from app.indicators.engine import index_ohlcv
+    from app.indicators.engine import index_ohlcv, indicator_snapshots
     from app.market.rs_blue_dot import calculate_blue_dots
 
     if active_sessions < 1 or active_sessions > lookback_sessions:
         raise HTTPException(400, "active_sessions must be between 1 and lookback_sessions")
     if lookback_sessions < 2 or lookback_sessions > 504:
         raise HTTPException(400, "lookback_sessions must be between 2 and 504")
-    if limit < 1 or limit > 1000:
-        raise HTTPException(400, "limit must be between 1 and 1000")
+    if limit < 1 or limit > 1000 or offset < 0 or offset > 100000:
+        raise HTTPException(400, "limit must be 1..1000 and offset must be 0..100000")
 
+    benchmark_code = _benchmark_index_code()
     with _market_engine().connect() as conn:
-        benchmark_stmt = select(index_ohlcv.c.trade_date, index_ohlcv.c.close).where(
-            index_ohlcv.c.index_code == _benchmark_index_code()
+        latest_stock_date = conn.execute(select(func.max(daily_ohlcv.c.trade_date)).where(
+            daily_ohlcv.c.series == "EQ",
+            daily_ohlcv.c.trade_date <= as_of if as_of else True,
+        )).scalar_one_or_none()
+        if latest_stock_date is None:
+            raise HTTPException(404, "No EQ OHLCV history available for Blue Dot analysis")
+
+        latest_indicator_date = conn.execute(select(func.max(indicator_snapshots.c.trade_date)).where(
+            indicator_snapshots.c.series == "EQ",
+            indicator_snapshots.c.trade_date <= latest_stock_date,
+        )).scalar_one_or_none()
+        if latest_indicator_date is None:
+            raise HTTPException(404, "No EQ indicator universe available for Blue Dot analysis")
+
+        universe_symbols = select(indicator_snapshots.c.symbol).where(
+            indicator_snapshots.c.series == "EQ",
+            indicator_snapshots.c.trade_date == latest_indicator_date,
         )
-        if as_of:
-            benchmark_stmt = benchmark_stmt.where(index_ohlcv.c.trade_date <= as_of)
+        latest_benchmark_date = conn.execute(select(func.max(index_ohlcv.c.trade_date)).where(
+            index_ohlcv.c.index_code == benchmark_code,
+            index_ohlcv.c.trade_date <= latest_stock_date,
+        )).scalar_one_or_none()
+        if latest_benchmark_date is None:
+            raise HTTPException(422, f"No {benchmark_code} history available on or before {latest_stock_date}")
+
         required_sessions = lookback_sessions + active_sessions - 1
         benchmark_rows = conn.execute(
-            benchmark_stmt.order_by(index_ohlcv.c.trade_date.desc()).limit(required_sessions)
+            select(index_ohlcv.c.trade_date, index_ohlcv.c.close).where(
+                index_ohlcv.c.index_code == benchmark_code,
+                index_ohlcv.c.trade_date <= latest_benchmark_date,
+            ).order_by(index_ohlcv.c.trade_date.desc()).limit(required_sessions)
         ).mappings().all()
         benchmark_rows = list(reversed([dict(row) for row in benchmark_rows]))
         if len(benchmark_rows) < required_sessions:
-            raise HTTPException(422, "Insufficient benchmark history for requested RS lookback and active window")
+            raise HTTPException(422, f"Insufficient {benchmark_code} history: {len(benchmark_rows)} matched sessions; {required_sessions} required")
+
         latest = benchmark_rows[-1]["trade_date"]
         first_date = benchmark_rows[0]["trade_date"]
         stock_rows = conn.execute(
             select(daily_ohlcv.c.trade_date, daily_ohlcv.c.symbol, daily_ohlcv.c.close).where(
                 daily_ohlcv.c.series == "EQ",
+                daily_ohlcv.c.symbol.in_(universe_symbols),
                 daily_ohlcv.c.trade_date >= first_date,
                 daily_ohlcv.c.trade_date <= latest,
             ).order_by(daily_ohlcv.c.symbol, daily_ohlcv.c.trade_date)
@@ -822,20 +849,41 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
         stock_rows, benchmark_rows, as_of=latest,
         lookback_sessions=lookback_sessions, active_sessions=active_sessions,
     )
-    blue_dots = [row for row in results if row["status"] == "BLUE_DOT"]
+    status_counts = {
+        status: sum(1 for row in results if row["status"] == status)
+        for status in ("BLUE_DOT", "INACTIVE", "NOT_EVALUABLE")
+    }
+    visible = results if include_inactive else [row for row in results if row["status"] == "BLUE_DOT"]
     return {
         "as_of": latest.isoformat(),
-        "benchmark": _benchmark_index_code(),
-        "definition": "RS line (stock close / NIFTY 50 close) makes a rolling lookback-session high within the active window while stock price remains below its own rolling lookback-session high.",
+        "benchmark": benchmark_code,
+        "universe": "symbols with EQ indicator snapshots on the latest available indicator date",
+        "indicator_universe_date": latest_indicator_date.isoformat(),
+        "indicator_universe_count": len(results),
         "lookback_sessions": lookback_sessions,
         "active_sessions": active_sessions,
-        "count": len(blue_dots),
-        "not_evaluable_count": sum(row["status"] == "NOT_EVALUABLE" for row in results),
-        "signals": blue_dots[:limit],
+        "counts": status_counts,
+        "count": len(visible),
+        "total": len(visible),
+        "limit": limit,
+        "offset": offset,
+        "signals": visible[offset:offset + limit],
         "execution_mode": "MANUAL_ONLY",
-        "note": "Research signal only; no order is placed. RS line is calculated from matched daily closes and is not the existing RS percentile.",
+        "methodology": {
+            "definition": "RS line (stock close / benchmark close) makes a strict new rolling lookback-session high within the active window while stock price remains below its own rolling lookback-session high.",
+            "rs_line": "Matched daily stock close divided by matched NIFTY benchmark close; distinct from RS percentile.",
+            "active_window": f"Latest {active_sessions} matched sessions, including the latest session.",
+            "price_condition": "Latest close is below the highest close in the latest lookback window.",
+        },
+        "data_quality": {
+            "benchmark_sessions": len(benchmark_rows),
+            "required_benchmark_sessions": required_sessions,
+            "stock_rows_loaded": len(stock_rows),
+            "not_evaluable_count": status_counts["NOT_EVALUABLE"],
+            "universe_note": "The calculation covers the latest indicator-snapshot universe, not every NSE listing. Suspended, newly listed or sparse-history symbols may be NOT_EVALUABLE.",
+        },
+        "note": "Research signal only. No order is placed; execution remains manual.",
     }
-
 
 
 @router.get("/api/v1/screener/diagnostics", tags=["dashboard", "data-quality"])
