@@ -821,10 +821,10 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
         if latest_indicator_date is None:
             raise HTTPException(404, "No EQ indicator universe available on or before the benchmark date")
 
-        universe_symbols = select(indicator_snapshots.c.symbol).where(
+        universe_symbols = conn.execute(select(indicator_snapshots.c.symbol).where(
             indicator_snapshots.c.series == "EQ",
             indicator_snapshots.c.trade_date == latest_indicator_date,
-        )
+        )).scalars().all()
 
         required_sessions = lookback_sessions + active_sessions - 1
         benchmark_rows = conn.execute(
@@ -852,6 +852,19 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
         stock_rows, benchmark_rows, as_of=latest,
         lookback_sessions=lookback_sessions, active_sessions=active_sessions,
     )
+    # Symbols with no stock candles in the requested benchmark window must
+    # remain visible as NOT_EVALUABLE instead of silently disappearing.
+    result_symbols = {row["symbol"] for row in results}
+    for symbol in universe_symbols:
+        if symbol not in result_symbols:
+            results.append({
+                "symbol": symbol, "status": "NOT_EVALUABLE",
+                "reason": "NO_MATCHED_STOCK_BENCHMARK_SESSIONS",
+                "matched_sessions": 0, "required_sessions": required_sessions,
+                "as_of": None, "rs_line": None, "price_close": None,
+                "price_lookback_high": None,
+                "data_note": "No stock candles matched the benchmark sessions in the requested window.",
+            })
     benchmark_dates = {row["trade_date"] for row in benchmark_rows}
     raw_stock_counts = {}
     matched_counts = {}
@@ -860,10 +873,12 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
         raw_stock_counts[symbol] = raw_stock_counts.get(symbol, 0) + 1
         if row["trade_date"] in benchmark_dates and row["close"] is not None and float(row["close"]) > 0:
             matched_counts[symbol] = matched_counts.get(symbol, 0) + 1
-    matched_values = sorted(matched_counts.get(symbol, 0) for symbol in raw_stock_counts)
+    matched_values = sorted(matched_counts.get(symbol, 0) for symbol in universe_symbols)
     matched_summary = {
-        "symbols_with_stock_rows": len(raw_stock_counts),
+        "symbols_in_indicator_universe": len(universe_symbols),
+        "symbols_with_stock_rows": sum(1 for symbol in universe_symbols if raw_stock_counts.get(symbol, 0) > 0),
         "symbols_with_any_matched_sessions": sum(1 for value in matched_values if value > 0),
+        "symbols_with_zero_matched_sessions": sum(1 for value in matched_values if value == 0),
         "symbols_with_required_sessions": sum(1 for value in matched_values if value >= required_sessions),
         "min_matched_sessions": matched_values[0] if matched_values else 0,
         "median_matched_sessions": matched_values[len(matched_values) // 2] if matched_values else 0,
@@ -884,7 +899,7 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
         "benchmark": benchmark_code,
         "universe": "symbols with EQ indicator snapshots on the latest available indicator date",
         "indicator_universe_date": latest_indicator_date.isoformat(),
-        "indicator_universe_count": len(results),
+        "indicator_universe_count": len(universe_symbols),
         "lookback_sessions": lookback_sessions,
         "active_sessions": active_sessions,
         "counts": status_counts,
