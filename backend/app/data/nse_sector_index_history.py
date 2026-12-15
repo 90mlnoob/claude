@@ -50,7 +50,7 @@ def _date_value(value: Any) -> str:
     if hasattr(value, "strftime"):
         return value.strftime("%Y-%m-%d")
     raw = str(value).strip()
-    for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%b-%y"):
+    for fmt in ("%d-%b-%Y", "%d %b %Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%b-%y"):
         try:
             return datetime.strptime(raw[:11], fmt).strftime("%Y-%m-%d")
         except ValueError:
