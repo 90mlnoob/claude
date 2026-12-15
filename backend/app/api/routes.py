@@ -364,6 +364,38 @@ def composite_screener(as_of: date | None = None, series: str = "EQ", limit: int
     try: regime=market_regime(as_of=latest,series=series)
     except HTTPException: regime={"regime":"NOT_EVALUABLE"}
     market_score={"RISK_ON":100.0,"MIXED":50.0,"RISK_OFF":0.0}.get(regime.get("regime"))
+    sector_score_by_symbol = {}
+    sector_data_status = "NOT_EVALUABLE"
+    try:
+        sector_report = sector_rotation_from_constituents(as_of=latest)
+        sector_scores = {row["index_code"]: row.get("sector_score") for row in sector_report.get("sectors", [])}
+        from sqlalchemy import MetaData, Table, select, func, and_
+        meta = MetaData()
+        memberships = Table("nse_universe_index_memberships", meta, autoload_with=engine)
+        catalog = Table("nse_universe_indices", meta, autoload_with=engine)
+        latest_memberships = select(
+            memberships.c.index_code,
+            func.max(memberships.c.snapshot_date).label("snapshot_date"),
+        ).where(memberships.c.snapshot_date <= latest).group_by(memberships.c.index_code).subquery()
+        with engine.connect() as conn:
+            member_rows = conn.execute(select(
+                memberships.c.symbol, memberships.c.index_code
+            ).join(latest_memberships, and_(
+                latest_memberships.c.index_code == memberships.c.index_code,
+                latest_memberships.c.snapshot_date == memberships.c.snapshot_date,
+            )).join(catalog, catalog.c.index_code == memberships.c.index_code).where(
+                catalog.c.index_category == "SectoralIndices",
+                memberships.c.series == series.upper(),
+            )).mappings().all()
+        for member in member_rows:
+            score = sector_scores.get(member["index_code"])
+            if score is not None:
+                sector_score_by_symbol[member["symbol"]] = max(
+                    sector_score_by_symbol.get(member["symbol"], 0.0), float(score)
+                )
+        sector_data_status = "AVAILABLE" if sector_score_by_symbol else "NO_MAPPED_SECTOR_SCORES"
+    except (HTTPException, SQLAlchemyError, KeyError, TypeError, ValueError):
+        sector_data_status = "NOT_EVALUABLE"
     from app.fundamentals.can_slim import evaluate_can_slim
     results=[]
     for snap in snaps:
@@ -381,7 +413,7 @@ def composite_screener(as_of: date | None = None, series: str = "EQ", limit: int
         vr=float(snap["volume_ratio_20"]) if snap["volume_ratio_20"] is not None else None
         dist=float(snap["pct_from_52w_high"]) if snap["pct_from_52w_high"] is not None else None
         pv_score=(0.6*min(100.0,max(0.0,vr*50))+0.4*min(100.0,max(0.0,100+4*dist))) if vr is not None and dist is not None else None
-        components={"market_condition":market_score,"sector_strength":None,"minervini_trend_template":min_score,
+        components={"market_condition":market_score,"sector_strength":sector_score_by_symbol.get(symbol),"minervini_trend_template":min_score,
             "relative_strength":rs_score,"can_slim_fundamentals":can_score,"price_volume":pv_score,
             "vcp_base_quality":vcp_score,"risk_reward":None}
         scored=score_candidate(components=components,avg_turnover_inr=turnover,min_turnover_inr=min_turnover_inr)
@@ -390,7 +422,7 @@ def composite_screener(as_of: date | None = None, series: str = "EQ", limit: int
     results.sort(key=lambda x:(x["score"] is not None,x["score"] or -1),reverse=True)
     return {"as_of":latest.isoformat(),"series":series.upper(),"market_regime":regime.get("regime"),
         "count":min(limit,len(results)),"total_candidates":len(results),"candidates":results[:limit],
-        "notes":["Sector component is unknown until a point-in-time symbol-to-sector mapping is imported.",
+        "notes":[f"Sector-strength mapping status: {sector_data_status}; mapped symbols use the best available sector score across their NSE sector-index memberships.",
         "Liquidity uses avg_volume_20 × latest close as a turnover proxy, not true average traded value.",
         "Risk/reward is unknown until a stop and target are supplied; missing components are renormalized.",
         "Fundamentals are included only when reported_date is on or before the screen date."]}
