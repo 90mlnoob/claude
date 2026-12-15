@@ -9,11 +9,12 @@ def _rows():
     stocks = []
     for i in range(261):
         day = start + timedelta(days=i)
-        benchmark.append({"trade_date": day, "close": 100.0})
+        benchmark_close = 125.0 if i == 100 else 100.0
+        benchmark.append({"trade_date": day, "close": benchmark_close})
         price = 100.0
         if i == 100:
-            price = 120.0  # Prior stock-price high.
-        if i == 255:
+            price = 120.0  # Prior stock-price high, but benchmark also rose.
+        if i == 259:
             price = 115.0  # RS line reaches a new high before price does.
         if i == 260:
             price = 114.0
