@@ -92,8 +92,10 @@ def test_fetch_nselib_constituents_uses_broad_and_sectoral_categories(monkeypatc
     rows, errors = fetch_nselib_constituents(["SectoralIndices", "BroadMarketIndices"])
     assert not errors
     assert {r["index_code"] for r in rows} == {
-        "SECTORALINDICES_NIFTY_BANK", "BROADMARKETINDICES_NIFTY_50"
+        "NIFTY_BANK", "NIFTY_50"
     }
+    assert {r["index_category"] for r in rows} == {"SectoralIndices", "BroadMarketIndices"}
+    assert {r["index_name"] for r in rows} == {"Nifty Bank", "Nifty 50"}
     assert any(r["sector_name"] == "Nifty Bank" for r in rows)
 
 

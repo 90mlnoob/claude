@@ -87,8 +87,17 @@ def _key(value: Any) -> str:
 
 
 def _index_code(name: str, category: str) -> str:
+    """Return the canonical code shared with the index OHLCV importer.
+
+    The category remains metadata in nse_universe_indices; it must not be
+    embedded in the key used by market_indices/index_ohlcv. For example,
+    both the Nifty Bank membership snapshot and its history use NIFTY_BANK.
+    """
     slug = re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")
-    return f"{category.upper()}_{slug}"[:80]
+    code = slug if slug.startswith("NIFTY") else f"NIFTY_{slug}"
+    if len(code) > 32:
+        raise ValueError(f"Canonical NSE index code exceeds 32 characters: {code}")
+    return code
 
 
 def _json_safe(value: Any) -> Any:
@@ -141,6 +150,8 @@ def normalize_constituents(frame: Any, *, index_name: str, category: str,
         output.append({
             "snapshot_date": snapshot_date,
             "index_code": _index_code(index_name, category),
+            "index_category": category,
+            "index_name": index_name,
             "symbol": symbol,
             "series": series,
             "company_name": str(values["company_name"]).strip() if values["company_name"] else None,
@@ -211,8 +222,8 @@ def persist_snapshot(engine, rows: list[dict[str, Any]], *, categories: list[str
     for row in rows:
         index_meta[row["index_code"]] = {
             "index_code": row["index_code"],
-            "index_name": row["sector_name"] or row["index_code"].split("_", 1)[-1].replace("_", " "),
-            "index_category": next((c for c in categories if row["index_code"].startswith(c.upper() + "_")), "UNKNOWN"),
+            "index_name": row.get("index_name") or row["sector_name"] or row["index_code"],
+            "index_category": row.get("index_category") or ("SectoralIndices" if row.get("sector_name") else "UNKNOWN"),
             "source_name": row["source_name"], "is_active": 1,
             "last_seen_snapshot_date": snapshot_date, "updated_at": started,
         }
@@ -228,7 +239,11 @@ def persist_snapshot(engine, rows: list[dict[str, Any]], *, categories: list[str
     try:
         with engine.begin() as conn:
             _upsert(conn, index_catalog, list(index_meta.values()), ("index_code",))
-            _upsert(conn, index_memberships, rows,
+            membership_rows = [
+                {key: value for key, value in row.items() if key not in {"index_category", "index_name"}}
+                for row in rows
+            ]
+            _upsert(conn, index_memberships, membership_rows,
                     ("snapshot_date", "index_code", "symbol", "series"))
             _upsert(conn, universe_symbols, symbols, ("snapshot_date", "symbol", "series"))
             conn.execute(sync_runs.update().where(sync_runs.c.id == run_id).values(
