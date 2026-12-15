@@ -1,8 +1,9 @@
-"""Import official NSE sector-index daily OHLCV using nselib.
+"""Import official NSE sector-index daily OHLCV with a two-source history fallback.
 
-Index constituent snapshots come from nselib.indices; historical index bars come
-from nselib.capital_market.index_data. The importer persists through the existing
-market_indices/index_ohlcv pipeline and is safe to rerun for overlapping dates.
+Index constituent snapshots come from nselib.indices. Historical index bars use
+nselib.capital_market.index_data first, then the Nifty Indices historical OHLC
+endpoint when nselib returns incomplete or empty data. The importer persists
+through the existing market_indices/index_ohlcv pipeline and is safe to rerun.
 """
 from __future__ import annotations
 
@@ -153,6 +154,7 @@ def fetch_niftyindices_history_in_chunks(
     headers = {
         "Content-Type": "application/json; charset=utf-8",
         "X-Requested-With": "XMLHttpRequest",
+        "Origin": "https://www.niftyindices.com",
         "Referer": "https://www.niftyindices.com/reports/historical-data",
         "User-Agent": "Mozilla/5.0 (compatible; NSEMarketResearch/1.0)",
     }
