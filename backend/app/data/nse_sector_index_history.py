@@ -11,11 +11,14 @@ import csv
 import re
 import sys
 import tempfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select, func
+
 from app.data.benchmark_data import import_index_file
+from app.indicators.engine import index_ohlcv
 from app.data.bhavcopy import make_engine
 
 
@@ -125,9 +128,15 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
     results, errors = [], []
     for name in names:
         try:
+            code = _index_code(name)
+            with engine.connect() as conn:
+                latest_existing = conn.execute(
+                    select(func.max(index_ohlcv.c.trade_date)).where(index_ohlcv.c.index_code == code)
+                ).scalar_one_or_none()
+            index_from = max(from_date, latest_existing - timedelta(days=10)) if latest_existing else from_date
             frame = capital_market.index_data(
                 index=name,
-                from_date=from_date.strftime("%d-%m-%Y"),
+                from_date=index_from.strftime("%d-%m-%Y"),
                 to_date=to_date.strftime("%d-%m-%Y"),
             )
             rows = normalize_index_history(frame)
@@ -139,11 +148,12 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
                 writer.writerows(rows)
                 temp_path = Path(handle.name)
             try:
-                imported = import_index_file(engine, temp_path, index_code=_index_code(name),
+                imported = import_index_file(engine, temp_path, index_code=code,
                                              index_name=name, is_benchmark=False)
             finally:
                 temp_path.unlink(missing_ok=True)
-            results.append({"index_name": name, "index_code": _index_code(name), **imported})
+            results.append({"index_name": name, "index_code": code,
+                            "from_date": index_from.isoformat(), **imported})
         except Exception as exc:
             errors.append({"index_name": name, "error": str(exc)[:500]})
     if not results:
