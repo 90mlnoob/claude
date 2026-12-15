@@ -120,6 +120,59 @@ def _index_code(index_name: str) -> str:
     return code
 
 
+def fetch_index_history_in_chunks(capital_market: Any, *, index_name: str,
+                                    from_date: date, to_date: date,
+                                    chunk_days: int = 60) -> tuple[list[dict[str, Any]], int]:
+    """Fetch index history in short inclusive windows to avoid NSE's silent ~70-row cap.
+
+    nselib internally splits requests at one-year boundaries, but NSE may still
+    return only about 70 rows per request. A 60-calendar-day window has at most
+    about 44 weekdays, safely below that observed limit.
+    """
+    if chunk_days < 2:
+        raise ValueError("chunk_days must be at least 2")
+    if to_date < from_date:
+        raise ValueError("to_date must be on or after from_date")
+
+    cursor = from_date
+    combined: dict[str, dict[str, Any]] = {}
+    chunks = 0
+    has_started = False
+    while cursor <= to_date:
+        remaining_days = (to_date - cursor).days
+        # Keep the final request at least two dates wide because nselib's
+        # internal loop skips requests where from_date == to_date.
+        span = remaining_days if remaining_days <= chunk_days else chunk_days - 1
+        chunk_end = min(cursor + timedelta(days=span), to_date)
+        frame = capital_market.index_data(
+            index=index_name,
+            from_date=cursor.strftime("%d-%m-%Y"),
+            to_date=chunk_end.strftime("%d-%m-%Y"),
+        )
+        rows = normalize_index_history(frame)
+        chunks += 1
+
+        for row in rows:
+            row_date = date.fromisoformat(row["date"])
+            if row_date < cursor or row_date > chunk_end:
+                raise ValueError(
+                    f"{index_name}: API returned {row['date']} outside requested "
+                    f"window {cursor.isoformat()} to {chunk_end.isoformat()}"
+                )
+            combined[row["date"]] = row
+
+        if rows:
+            has_started = True
+        elif has_started:
+            raise ValueError(
+                f"{index_name}: no history returned for window "
+                f"{cursor.isoformat()} to {chunk_end.isoformat()} after history had begun"
+            )
+        cursor = chunk_end + timedelta(days=1)
+
+    return [combined[k] for k in sorted(combined)], chunks
+
+
 def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
                               index_names: list[str] | None = None) -> dict[str, Any]:
     try:
@@ -139,12 +192,10 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
                     select(func.max(index_ohlcv.c.trade_date)).where(index_ohlcv.c.index_code == code)
                 ).scalar_one_or_none()
             index_from = max(from_date, latest_existing - timedelta(days=10)) if latest_existing else from_date
-            frame = capital_market.index_data(
-                index=name,
-                from_date=index_from.strftime("%d-%m-%Y"),
-                to_date=to_date.strftime("%d-%m-%Y"),
+            rows, chunks = fetch_index_history_in_chunks(
+                capital_market, index_name=name,
+                from_date=index_from, to_date=to_date,
             )
-            rows = normalize_index_history(frame)
             if not rows:
                 raise ValueError("No historical index rows returned")
             with tempfile.NamedTemporaryFile("w", newline="", suffix=".csv", encoding="utf-8", delete=False) as handle:
@@ -158,7 +209,7 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
             finally:
                 temp_path.unlink(missing_ok=True)
             results.append({"index_name": name, "index_code": code,
-                            "from_date": index_from.isoformat(), **imported})
+                            "from_date": index_from.isoformat(), "chunks_fetched": chunks, **imported})
         except Exception as exc:
             errors.append({"index_name": name, "error": str(exc)[:500]})
     if not results:
@@ -176,12 +227,10 @@ def sync_nifty50_history(*, from_date: date, to_date: date, engine=None) -> dict
     except ImportError as exc:
         raise RuntimeError("nselib is required. Install with: pip install -e '.[data]'") from exc
     engine = engine or make_engine()
-    frame = capital_market.index_data(
-        index="NIFTY 50",
-        from_date=from_date.strftime("%d-%m-%Y"),
-        to_date=to_date.strftime("%d-%m-%Y"),
+    rows, chunks = fetch_index_history_in_chunks(
+        capital_market, index_name="NIFTY 50",
+        from_date=from_date, to_date=to_date,
     )
-    rows = normalize_index_history(frame)
     if not rows:
         raise RuntimeError("nselib returned no NIFTY 50 history")
     with tempfile.NamedTemporaryFile("w", newline="", suffix=".csv", encoding="utf-8", delete=False) as handle:
@@ -197,7 +246,7 @@ def sync_nifty50_history(*, from_date: date, to_date: date, engine=None) -> dict
     finally:
         temp_path.unlink(missing_ok=True)
     return {"index_code": "NIFTY_50", "from_date": from_date.isoformat(),
-            "to_date": to_date.isoformat(), **imported}
+            "to_date": to_date.isoformat(), "chunks_fetched": chunks, **imported}
 
 
 def main() -> None:
