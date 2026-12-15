@@ -204,3 +204,44 @@ def test_normalize_preserves_rows_with_missing_ohlc_for_audited_import_rejection
     assert rows[1]["open"] == 100.0
 
 
+
+
+def test_normalize_preserves_invalid_ohlc_for_downstream_audit():
+    rows = normalize_index_history([
+        {
+            "TIMESTAMP": "27-OCT-2025",
+            "OPEN_INDEX_VAL": 100.0,
+            "HIGH_INDEX_VAL": 98.0,
+            "LOW_INDEX_VAL": 99.0,
+            "CLOSE_INDEX_VAL": 101.0,
+            "TRADED_QTY": 100,
+        },
+        {
+            "TIMESTAMP": "28-OCT-2025",
+            "OPEN_INDEX_VAL": 100.0,
+            "HIGH_INDEX_VAL": 102.0,
+            "LOW_INDEX_VAL": 99.0,
+            "CLOSE_INDEX_VAL": 101.0,
+            "TRADED_QTY": 100,
+        },
+    ])
+
+    assert len(rows) == 2
+    assert rows[0]["date"] == "2025-10-27"
+    assert rows[0]["high"] == 98.0
+    assert rows[1]["date"] == "2025-10-28"
+
+
+def test_normalize_treats_missing_volume_as_blank():
+    rows = normalize_index_history([
+        {
+            "TIMESTAMP": "15-DEC-2026",
+            "OPEN_INDEX_VAL": 100.0,
+            "HIGH_INDEX_VAL": 102.0,
+            "LOW_INDEX_VAL": 99.0,
+            "CLOSE_INDEX_VAL": 101.0,
+            "TRADED_QTY": "NA",
+        }
+    ])
+
+    assert rows[0]["volume"] == ""
