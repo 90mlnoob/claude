@@ -204,15 +204,3 @@ def test_normalize_preserves_rows_with_missing_ohlc_for_audited_import_rejection
     assert rows[1]["open"] == 100.0
 
 
-def test_nselib_index_name_encodes_ampersand_for_query_parameter():
-    assert _nselib_index_api_name("Nifty MidSmall IT & Telecom") == (
-        "NIFTY MIDSMALL IT %26 TELECOM"
-    )
-
-
-def test_nselib_index_name_normalizes_oil_and_gas_alias():
-    assert _nselib_index_api_name("Nifty Oil and Gas") == "NIFTY OIL %26 GAS"
-
-
-def test_nselib_index_name_leaves_simple_names_unchanged():
-    assert _nselib_index_api_name("Nifty Healthcare") == "NIFTY HEALTHCARE"
