@@ -146,5 +146,18 @@ def test_chunked_fetch_handles_one_day_final_window():
     )
 
     assert rows[-1]["date"] == "2025-03-02"
-    assert chunks >= 2
-    assert all((end - start).days >= 1 for _, start, end in api.calls)
+    assert chunks == 1
+    assert (api.calls[0][2] - api.calls[0][1]).days == 61
+
+
+def test_chunked_fetch_handles_single_requested_date():
+    api = _FakeIndexApi()
+    target = date(2025, 3, 3)
+    rows, chunks = fetch_index_history_in_chunks(
+        api, index_name="Nifty Auto", from_date=target, to_date=target,
+    )
+
+    assert chunks == 1
+    assert rows[-1]["date"] == target.isoformat()
+    assert api.calls[0][1] == target - timedelta(days=1)
+    assert api.calls[0][2] == target
