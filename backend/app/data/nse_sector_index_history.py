@@ -148,18 +148,18 @@ def fetch_index_history_in_chunks(capital_market: Any, *, index_name: str,
     has_started = False
     while cursor <= to_date:
         remaining_days = (to_date - cursor).days
-        # nselib skips a one-calendar-day request. For a one-day tail, query
-        # the preceding day as well, then retain only the requested date.
+        # nselib skips a one-calendar-day request. For a range containing
+        # only one date, query the preceding day too and retain the target date.
         if remaining_days == 0:
             request_start = cursor - timedelta(days=1)
             chunk_end = cursor
         else:
             request_start = cursor
-            span = min(chunk_days - 1, remaining_days)
-            # Avoid leaving a one-day tail for the next iteration.
-            if remaining_days - span == 1:
-                span -= 1
-            chunk_end = cursor + timedelta(days=span)
+            window_days = min(chunk_days, remaining_days + 1)
+            # Prefer a 61-day window over leaving an unrequestable one-day tail.
+            if remaining_days + 1 - window_days == 1:
+                window_days += 1
+            chunk_end = cursor + timedelta(days=window_days - 1)
         frame = capital_market.index_data(
             index=index_name,
             from_date=request_start.strftime("%d-%m-%Y"),
