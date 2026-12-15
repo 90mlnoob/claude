@@ -69,11 +69,14 @@ def calculate_blue_dots(
             window_start = idx - lookback_sessions + 1
             if window_start < 0:
                 continue
-            rs_window = [item[2] for item in observations[window_start:idx + 1]]
-            rolling_high = max(rs_window)
-            if observations[idx][2] >= rolling_high - 1e-12:
+            prior_rs_window = [item[2] for item in observations[window_start:idx]]
+            prior_rs_high = max(prior_rs_window) if prior_rs_window else None
+            current_rs_value = observations[idx][2]
+            # A fresh high must exceed the prior 251 observations. Equality
+            # with a flat/tied high is not a new leadership event.
+            if prior_rs_high is not None and current_rs_value > prior_rs_high + 1e-12:
                 last_event_idx = idx
-                event_rs_high = rolling_high
+                event_rs_high = current_rs_value
 
         sessions_since_rs_high = (
             len(observations) - 1 - last_event_idx if last_event_idx is not None else None
