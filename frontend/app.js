@@ -18,10 +18,11 @@ async function refresh(){const q=dateQuery();const messages=[];$('regime').textC
  await refreshResearchPanels();
 }
 
+let blueDotOffset=0;
 function moneyInr(value){return '₹'+Number(value||0).toLocaleString('en-IN',{maximumFractionDigits:0})}
-function renderBlueDots(data){
- const root=$('blueDots');root.innerHTML='';const rows=data.signals||[];
- if(!rows.length){root.textContent=data.counts?.BLUE_DOT===0?'No active Blue Dot signals for this date and configuration.':'No matching rows.';return}
+function renderBlueDots(data,append=false){
+ const root=$('blueDots');if(!append)root.innerHTML='';const rows=data.signals||[];
+ if(!rows.length&&!append){root.textContent=data.counts?.BLUE_DOT===0?'No active Blue Dot signals for this date and configuration.':'No matching rows.';return}
  for(const x of rows){const row=document.createElement('div');row.className='research-row';
   const main=document.createElement('div');main.className='research-row-main';const symbol=document.createElement('strong');symbol.textContent=x.symbol;const tag=document.createElement('span');tag.className='research-tag '+(x.status==='BLUE_DOT'?'tag-active':'');tag.textContent=x.status;main.append(symbol,tag);
   const meta=document.createElement('p');meta.className='research-meta';meta.textContent=x.sessions_since_rs_high==null?'Insufficient matched sessions':`RS high ${x.sessions_since_rs_high} session(s) ago · ${x.pct_below_price_52w_high}% below price high`;
@@ -29,13 +30,13 @@ function renderBlueDots(data){
   row.append(main,meta,values);root.append(row);
  }
 }
-async function refreshBlueDots(){
- const root=$('blueDots');if(!root)return;root.textContent='Calculating RS leadership…';$('blueDotSummary').textContent='Loading universe and benchmark coverage…';
- const params=new URLSearchParams({lookback_sessions:$('blueDotLookback').value,active_sessions:$('blueDotActive').value,limit:'100'});
+async function refreshBlueDots(append=false){
+ const root=$('blueDots');if(!root)return;if(!append){blueDotOffset=0;root.textContent='Calculating RS leadership…';$('blueDotSummary').textContent='Loading universe and benchmark coverage…'}
+ const params=new URLSearchParams({lookback_sessions:$('blueDotLookback').value,active_sessions:$('blueDotActive').value,limit:'100',offset:String(blueDotOffset)});
  if($('asOf').value)params.set('as_of',$('asOf').value);
  if($('blueDotIncludeInactive').checked)params.set('include_inactive','true');
- try{const data=await api('/api/v1/market/rs-blue-dots?'+params.toString());$('blueDotSummary').textContent=`As of ${data.as_of} · Universe ${data.indicator_universe_count} · Active ${data.counts.BLUE_DOT} · Inactive ${data.counts.INACTIVE} · Not evaluable ${data.counts.NOT_EVALUABLE} · Benchmark sessions ${data.data_quality.benchmark_sessions}`;renderBlueDots(data)}
- catch(e){$('blueDotSummary').textContent='Blue Dot API unavailable: '+e.message;root.textContent='Check benchmark history, indicator snapshots and API logs.'}
+ try{const data=await api('/api/v1/market/rs-blue-dots?'+params.toString());$('blueDotSummary').textContent=`As of ${data.as_of} · Universe ${data.indicator_universe_count} · Active ${data.counts.BLUE_DOT} · Inactive ${data.counts.INACTIVE} · Not evaluable ${data.counts.NOT_EVALUABLE} · Benchmark sessions ${data.data_quality.benchmark_sessions}`;renderBlueDots(data,append);blueDotOffset+=data.signals.length;$('loadMoreBlueDots').hidden=blueDotOffset>=data.total}
+ catch(e){$('loadMoreBlueDots').hidden=true;$('blueDotSummary').textContent='Blue Dot API unavailable: '+e.message;root.textContent='Check benchmark history, indicator snapshots and API logs.'}
 }
 function renderConfluence(data){
  const root=$('confluenceList');root.innerHTML='';const rows=data.candidates||[];
@@ -48,7 +49,7 @@ function renderConfluence(data){
 }
 async function refreshConfluence(){
  const root=$('confluenceList');if(!root)return;root.textContent='Building cross-strategy shortlist…';$('confluenceSummary').textContent='Loading latest common signal date…';
- const params=new URLSearchParams({min_confirmations:$('confluenceMinimum').value,limit:'100'});if($('asOf').value)params.set('as_of',$('asOf').value);
+ const params=new URLSearchParams({min_confirmations:$('confluenceMinimum').value,limit:'500'});if($('asOf').value)params.set('as_of',$('asOf').value);
  try{const data=await api('/api/v1/market/multi-strategy-shortlist?'+params.toString());$('confluenceSummary').textContent=`As of ${data.as_of} · ${data.total_candidates} candidates · Showing ${data.count} · Minimum ${data.min_confirmations} confirmations`;renderConfluence(data)}
  catch(e){$('confluenceSummary').textContent='Confluence API unavailable: '+e.message;root.textContent='Verify strategy runs exist for the selected date.'}
 }
@@ -77,3 +78,5 @@ $('blueDotIncludeInactive')?.addEventListener('change',refreshBlueDots);
 $('refreshConfluence')?.addEventListener('click',refreshConfluence);
 $('confluenceMinimum')?.addEventListener('change',refreshConfluence);
 $('refreshDiagnostics')?.addEventListener('click',refreshDiagnostics);
+
+$('loadMoreBlueDots')?.addEventListener('click',()=>refreshBlueDots(true));
