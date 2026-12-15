@@ -87,8 +87,8 @@ def test_chunked_fetch_collects_full_year_beyond_upstream_70_row_limit():
 def test_chunked_fetch_rejects_empty_window_after_history_started():
     api = _FakeIndexApi()
     first_start = date(2025, 1, 1)
-    first_end = date(2025, 3, 2)
-    api.empty_windows.add((first_start + timedelta(days=61), first_end + timedelta(days=61)))
+    first_end = date(2025, 3, 1)
+    api.empty_windows.add((first_end + timedelta(days=1), first_end + timedelta(days=60)))
 
     with pytest.raises(ValueError, match="no history returned for window"):
         fetch_index_history_in_chunks(
@@ -99,10 +99,10 @@ def test_chunked_fetch_rejects_empty_window_after_history_started():
 
 def test_chunked_fetch_allows_pre_inception_empty_windows():
     api = _FakeIndexApi()
-    api.empty_windows.add((date(2025, 1, 1), date(2025, 3, 2)))
+    api.empty_windows.add((date(2025, 1, 1), date(2025, 3, 1)))
     rows, _ = fetch_index_history_in_chunks(
         api, index_name="New Sector Index",
         from_date=date(2025, 1, 1), to_date=date(2025, 6, 30),
     )
     assert rows
-    assert rows[0]["date"] >= "2025-03-03"
+    assert rows[0]["date"] >= "2025-03-02"
