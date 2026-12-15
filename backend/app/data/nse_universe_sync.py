@@ -95,8 +95,9 @@ def _index_code(name: str, category: str) -> str:
     """
     slug = re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")
     code = slug if slug.startswith("NIFTY") else f"NIFTY_{slug}"
-    if len(code) > 32:
-        raise ValueError(f"Canonical NSE index code exceeds 32 characters: {code}")
+    # Index identifiers are stored in VARCHAR(64) across market_indices/index_ohlcv.
+    if len(code) > 64:
+        raise ValueError(f"Canonical NSE index code exceeds 64 characters: {code}")
     return code
 
 
