@@ -45,11 +45,20 @@ def calculate_blue_dots(
     for symbol, observations in grouped.items():
         observations.sort(key=lambda item: item[0])
         if len(observations) < required:
+            # Return whatever current matched data is available for diagnosis;
+            # never invent zero prices for a symbol that lacks enough history.
+            recent = observations[-lookback_sessions:]
+            latest_observation = recent[-1] if recent else None
             output.append({
                 "symbol": symbol, "status": "NOT_EVALUABLE",
                 "reason": "INSUFFICIENT_MATCHED_SESSIONS",
                 "matched_sessions": len(observations),
                 "required_sessions": required,
+                "as_of": latest_observation[0].isoformat() if latest_observation else None,
+                "rs_line": round(latest_observation[2], 8) if latest_observation else None,
+                "price_close": round(latest_observation[1], 4) if latest_observation else None,
+                "price_lookback_high": round(max(item[1] for item in recent), 4) if recent else None,
+                "data_note": "Only matched stock/benchmark sessions are counted; a partial price is diagnostic, not a Blue Dot evaluation.",
             })
             continue
 
