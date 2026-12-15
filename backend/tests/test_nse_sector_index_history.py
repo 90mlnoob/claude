@@ -178,3 +178,41 @@ def test_nselib_index_name_normalizes_oil_and_gas_alias():
 
 def test_nselib_index_name_leaves_simple_names_unchanged():
     assert _nselib_index_api_name("Nifty Healthcare") == "NIFTY HEALTHCARE"
+
+
+
+def test_normalize_preserves_rows_with_missing_ohlc_for_audited_import_rejection():
+    rows = normalize_index_history([
+        {
+            "TIMESTAMP": "15-DEC-2026",
+            "OPEN_INDEX_VAL": None,
+            "HIGH_INDEX_VAL": 102.0,
+            "LOW_INDEX_VAL": 99.0,
+            "CLOSE_INDEX_VAL": 101.0,
+        },
+        {
+            "TIMESTAMP": "16-DEC-2026",
+            "OPEN_INDEX_VAL": 100.0,
+            "HIGH_INDEX_VAL": 102.0,
+            "LOW_INDEX_VAL": 99.0,
+            "CLOSE_INDEX_VAL": 101.0,
+        },
+    ])
+
+    assert len(rows) == 2
+    assert rows[0]["open"] is None
+    assert rows[1]["open"] == 100.0
+
+
+def test_nselib_index_name_encodes_ampersand_for_query_parameter():
+    assert _nselib_index_api_name("Nifty MidSmall IT & Telecom") == (
+        "NIFTY MIDSMALL IT %26 TELECOM"
+    )
+
+
+def test_nselib_index_name_normalizes_oil_and_gas_alias():
+    assert _nselib_index_api_name("Nifty Oil and Gas") == "NIFTY OIL %26 GAS"
+
+
+def test_nselib_index_name_leaves_simple_names_unchanged():
+    assert _nselib_index_api_name("Nifty Healthcare") == "NIFTY HEALTHCARE"
