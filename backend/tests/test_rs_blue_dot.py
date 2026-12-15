@@ -37,7 +37,9 @@ def test_blue_dot_expires_after_active_window():
     # Move the RS-line high outside the configured recent-event window.
     for i, row in enumerate(stocks):
         if i >= 256:
-            row["close"] = 110.0 - (i - 242) * 0.1
+            # Keep the RS line flat below its earlier high; do not create a
+            # replacement breakout inside the active window.
+            row["close"] = 100.0
     result = calculate_blue_dots(stocks, benchmark, active_sessions=5)
     assert result[0]["status"] == "INACTIVE"
 
