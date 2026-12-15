@@ -141,10 +141,10 @@ def test_chunked_fetch_handles_one_day_final_window():
     api = _FakeIndexApi()
     rows, chunks = fetch_index_history_in_chunks(
         api, index_name="Nifty Auto",
-        from_date=date(2025, 1, 1), to_date=date(2025, 3, 1),
+        from_date=date(2025, 1, 1), to_date=date(2025, 3, 2),
         chunk_days=60,
     )
 
-    assert rows[-1]["date"] == "2025-03-01" or rows[-1]["date"] == "2025-02-28"
+    assert rows[-1]["date"] == "2025-03-02"
     assert chunks >= 2
     assert all((end - start).days >= 1 for _, start, end in api.calls)
