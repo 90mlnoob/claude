@@ -1,0 +1,47 @@
+from datetime import date, timedelta
+
+from app.market.rs_blue_dot import calculate_blue_dots
+
+
+def _rows():
+    start = date(2025, 1, 1)
+    benchmark = []
+    stocks = []
+    for i in range(252):
+        day = start + timedelta(days=i)
+        benchmark.append({"trade_date": day, "close": 100.0})
+        price = 100.0
+        if i == 100:
+            price = 120.0  # Prior stock-price high.
+        if i == 250:
+            price = 115.0  # RS line reaches a new high before price does.
+        if i == 251:
+            price = 114.0
+        stocks.append({"trade_date": day, "symbol": "LEADER", "close": price})
+    return stocks, benchmark
+
+
+def test_blue_dot_detects_recent_rs_high_before_price_high():
+    stocks, benchmark = _rows()
+    result = calculate_blue_dots(stocks, benchmark, active_sessions=10)
+    assert len(result) == 1
+    assert result[0]["symbol"] == "LEADER"
+    assert result[0]["status"] == "BLUE_DOT"
+    assert result[0]["sessions_since_rs_high"] == 1
+    assert result[0]["price_below_own_252_session_high"] is True
+
+
+def test_blue_dot_expires_after_active_window():
+    stocks, benchmark = _rows()
+    # Move the RS-line high outside the configured recent-event window.
+    for i, row in enumerate(stocks):
+        if i >= 242:
+            row["close"] = 110.0 - (i - 242) * 0.1
+    result = calculate_blue_dots(stocks, benchmark, active_sessions=5)
+    assert result[0]["status"] == "INACTIVE"
+
+
+def test_blue_dot_requires_full_lookback():
+    stocks, benchmark = _rows()
+    result = calculate_blue_dots(stocks[:100], benchmark[:100])
+    assert result[0]["status"] == "NOT_EVALUABLE"
