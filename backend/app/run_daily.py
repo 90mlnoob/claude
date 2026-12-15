@@ -137,17 +137,11 @@ def run_daily(*, batch_size: int = 250, end_date: date | None = None) -> dict[st
         sector_sync_report["constituents"] = {"status": "FAILED", "error": str(exc)[:1000]}
 
     try:
-        with engine.connect() as conn:
-            latest_sector = conn.execute(
-                select(func.max(index_ohlcv.c.trade_date)).where(
-                    index_ohlcv.c.index_code.like("NIFTY_%"),
-                    index_ohlcv.c.index_code != "NIFTY_50",
-                )
-            ).scalar_one_or_none()
-        sector_start = (
-            max(date(2000, 1, 1), latest_sector - timedelta(days=10))
-            if latest_sector else latest_eq - timedelta(days=500)
-        )
+        # Supply a wide safety window; the importer chooses an incremental
+        # overlap independently for each sector index. This also bootstraps
+        # newly discovered or previously failed indices without reloading
+        # 500 days for indices that are already current.
+        sector_start = latest_eq - timedelta(days=500)
         logger.info("Stage 3/7: syncing NSE sector-index history from %s", sector_start)
         sector_sync_report["index_history"] = sync_sector_index_history(
             from_date=sector_start, to_date=latest_eq, engine=engine
