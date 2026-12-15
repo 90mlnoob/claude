@@ -234,27 +234,13 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
             index_from = _effective_index_start(
                 from_date, latest_existing, full_history=full_history
             )
-            nselib_error = None
-            try:
-                rows, chunks = fetch_index_history_in_chunks(
-                    capital_market, index_name=name,
-                    from_date=index_from, to_date=to_date,
-                )
-                if not rows:
-                    raise ValueError("No historical index rows returned")
-                source_provider = "nselib"
-            except Exception as exc:
-                # A second official source is used only when nselib cannot
-                # provide a complete, valid OHLC history for this index.
-                nselib_error = exc
-                rows, chunks = fetch_niftyindices_history_in_chunks(
-                    name, from_date=index_from, to_date=to_date,
-                )
-                if not rows:
-                    raise ValueError(
-                        f"nselib failed ({nselib_error}); Nifty Indices returned no rows"
-                    )
-                source_provider = "niftyindices"
+            rows, chunks = fetch_index_history_in_chunks(
+                capital_market, index_name=name,
+                from_date=index_from, to_date=to_date,
+            )
+            if not rows:
+                raise ValueError("nselib returned no historical index rows")
+            source_provider = "nselib"
             with tempfile.NamedTemporaryFile(
                 "w", newline="", suffix=".csv", prefix=f"{source_provider}_",
                 encoding="utf-8", delete=False
