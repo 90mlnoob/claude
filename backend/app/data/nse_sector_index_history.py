@@ -98,9 +98,10 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
         high = _number(selected["high"])
         low = _number(selected["low"])
         close = _number(selected["close"])
-        if None not in (opn, high, low, close):
-            if min(opn, high, low, close) <= 0 or low > min(opn, close) or high < max(opn, close) or low > high:
-                raise ValueError(f"Invalid OHLC values for {_date_value(selected['date'])}")
+        # Preserve malformed source OHLC values for the downstream CSV importer.
+        # It validates each session, records rejected raw rows, and continues with
+        # valid sessions in the same fetch window.
+        volume_value = _number(selected["volume"])
         turnover = _number(selected["turnover"])
         turnover_header = next((_key(alias) for alias in aliases["turnover"]
                                 if normalized.get(_key(alias)) is not None), "")
@@ -112,7 +113,7 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
         output.append({
             "date": _date_value(selected["date"]), "open": opn, "high": high,
             "low": low, "close": close,
-            "volume": int(_number(selected["volume"])) if selected["volume"] is not None else "",
+            "volume": int(volume_value) if volume_value is not None else "",
             "turnover": turnover if turnover is not None else "",
         })
     unique = {r["date"]: r for r in output}
