@@ -863,3 +863,117 @@ def screener_diagnostics(as_of: date | None = None, series: str = "EQ"):
             "The screener API limit and frontend display limit can further reduce visible rows.",
         ],
     }
+
+
+
+@router.get("/api/v1/market/multi-strategy-shortlist", tags=["dashboard", "strategies"])
+def multi_strategy_shortlist(as_of: date | None = None, series: str = "EQ",
+                             min_confirmations: int = 1, limit: int = 100):
+    """Cross-strategy shortlist with raw statuses and transparent confluence tiers."""
+    from sqlalchemy import select, func
+    from app.indicators.engine import indicator_snapshots
+    from app.strategies.engine import strategy_signals
+
+    if min_confirmations < 1 or min_confirmations > 4:
+        raise HTTPException(400, "min_confirmations must be between 1 and 4")
+    if limit < 1 or limit > 500:
+        raise HTTPException(400, "limit must be between 1 and 500")
+
+    strategy_codes = {
+        "minervini": "MINERVINI_TREND_TEMPLATE",
+        "weinstein": "WEINSTEIN_STAGE_ANALYSIS",
+        "traderlion_rs": "TRADERLION_RS_LEADERSHIP",
+        "vcp": "VCP_BREAKOUT",
+    }
+    with _market_engine().connect() as conn:
+        latest = conn.execute(select(func.max(indicator_snapshots.c.trade_date)).where(
+            indicator_snapshots.c.series == series.upper(),
+            indicator_snapshots.c.trade_date <= as_of if as_of else True,
+        )).scalar_one_or_none()
+        if latest is None:
+            raise HTTPException(404, "No indicator snapshots available")
+        snapshots = conn.execute(select(
+            indicator_snapshots.c.symbol, indicator_snapshots.c.close,
+            indicator_snapshots.c.rs_percentile, indicator_snapshots.c.pct_from_52w_high,
+        ).where(
+            indicator_snapshots.c.series == series.upper(),
+            indicator_snapshots.c.trade_date == latest,
+        )).mappings().all()
+        signals = conn.execute(select(
+            strategy_signals.c.symbol, strategy_signals.c.strategy_code,
+            strategy_signals.c.status, strategy_signals.c.stage,
+            strategy_signals.c.score, strategy_signals.c.explanation,
+            strategy_signals.c.conditions_json,
+        ).where(
+            strategy_signals.c.series == series.upper(),
+            strategy_signals.c.signal_date == latest,
+            strategy_signals.c.strategy_code.in_(list(strategy_codes.values())),
+        )).mappings().all()
+
+    by_symbol = {}
+    for row in signals:
+        name = next((key for key, code in strategy_codes.items() if code == row["strategy_code"]), None)
+        if name:
+            by_symbol.setdefault(row["symbol"], {})[name] = {
+                "status": row["status"], "stage": row["stage"],
+                "score": float(row["score"]) if row["score"] is not None else None,
+                "explanation": row["explanation"], "conditions": row["conditions_json"],
+            }
+
+    candidates = []
+    for snap in snapshots:
+        symbol = snap["symbol"]
+        raw = by_symbol.get(symbol, {})
+        statuses = {name: raw.get(name, {}).get("status", "UNKNOWN") for name in strategy_codes}
+        confirmations = []
+        if statuses["minervini"] == "PASS":
+            confirmations.append("MINERVINI")
+        if statuses["weinstein"] == "STAGE_2":
+            confirmations.append("WEINSTEIN_STAGE_2")
+        if statuses["traderlion_rs"] == "PASS":
+            confirmations.append("TRADERLION_RS")
+        if statuses["vcp"] in {"SETUP", "BREAKOUT"}:
+            confirmations.append("VCP_" + statuses["vcp"])
+
+        count = len(confirmations)
+        if count >= 3 and "MINERVINI" in confirmations and "WEINSTEIN_STAGE_2" in confirmations:
+            tier = "TIER_1_STRONG_CONFLUENCE"
+        elif count >= 2:
+            tier = "TIER_2_DEVELOPING_LEADER"
+        elif count == 1:
+            tier = "TIER_3_WATCHLIST"
+        else:
+            tier = "NO_CONFLUENCE"
+
+        if count >= min_confirmations:
+            candidates.append({
+                "symbol": symbol, "close": float(snap["close"]),
+                "rs_percentile": float(snap["rs_percentile"]) if snap["rs_percentile"] is not None else None,
+                "pct_from_52w_high": float(snap["pct_from_52w_high"]) if snap["pct_from_52w_high"] is not None else None,
+                "confluence_count": count, "confluence": confirmations,
+                "tier": tier, "strategies": {name: raw.get(name, {
+                    "status": "UNKNOWN", "stage": None, "score": None,
+                    "explanation": "No signal row for this symbol/date.", "conditions": [],
+                }) for name in strategy_codes},
+            })
+
+    tier_order = {"TIER_1_STRONG_CONFLUENCE": 0, "TIER_2_DEVELOPING_LEADER": 1,
+                  "TIER_3_WATCHLIST": 2, "NO_CONFLUENCE": 3}
+    candidates.sort(key=lambda row: (tier_order[row["tier"]], -row["confluence_count"],
+                                     -(row["rs_percentile"] if row["rs_percentile"] is not None else -1)))
+    return {
+        "as_of": latest.isoformat(), "series": series.upper(),
+        "count": min(limit, len(candidates)), "total_candidates": len(candidates),
+        "min_confirmations": min_confirmations, "candidates": candidates[:limit],
+        "tier_rules": {
+            "TIER_1_STRONG_CONFLUENCE": "At least 3 confirmations including Minervini PASS and Weinstein STAGE_2.",
+            "TIER_2_DEVELOPING_LEADER": "At least 2 confirmations.",
+            "TIER_3_WATCHLIST": "Exactly 1 confirmation.",
+            "NO_CONFLUENCE": "No qualifying confirmations (not returned with default min_confirmations=1).",
+        },
+        "notes": [
+            "Raw PASS/FAIL/UNKNOWN and Weinstein stage values are retained; missing rows are not treated as failures.",
+            "These are research shortlist tiers, not probability estimates or automatic trade recommendations.",
+            "No broker orders are placed; execution remains manual only.",
+        ],
+    }
