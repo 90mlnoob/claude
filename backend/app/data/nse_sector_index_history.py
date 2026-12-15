@@ -89,12 +89,18 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
                     for field, names in aliases.items()}
         if selected["date"] is None:
             continue
-        opn = _number(selected["open"], required=True)
-        high = _number(selected["high"], required=True)
-        low = _number(selected["low"], required=True)
-        close = _number(selected["close"], required=True)
-        if min(opn, high, low, close) <= 0 or low > min(opn, close) or high < max(opn, close) or low > high:
-            raise ValueError(f"Invalid OHLC values for {_date_value(selected['date'])}")
+        # Keep source rows even when NSE supplies blank OHLC fields. The
+        # downstream CSV importer validates each row independently, records
+        # rejected raw rows in benchmark_source_records, and continues loading
+        # valid sessions. Raising here would discard every valid row in this
+        # entire 60-day chunk because of one malformed NSE record.
+        opn = _number(selected["open"])
+        high = _number(selected["high"])
+        low = _number(selected["low"])
+        close = _number(selected["close"])
+        if None not in (opn, high, low, close):
+            if min(opn, high, low, close) <= 0 or low > min(opn, close) or high < max(opn, close) or low > high:
+                raise ValueError(f"Invalid OHLC values for {_date_value(selected['date'])}")
         turnover = _number(selected["turnover"])
         turnover_header = next((_key(alias) for alias in aliases["turnover"]
                                 if normalized.get(_key(alias)) is not None), "")
