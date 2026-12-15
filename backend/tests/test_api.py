@@ -63,7 +63,14 @@ def test_dashboard_is_served_from_same_origin():
     response=client.get('/dashboard/')
     assert response.status_code==200
     assert 'Market Intelligence' in response.text
-    assert client.get('/dashboard/app.js').status_code==200
+    assert 'RS Blue Dot' in response.text
+    assert 'Multi-strategy confluence' in response.text
+    assert 'Screener universe diagnostics' in response.text
+    app_js = client.get('/dashboard/app.js')
+    assert app_js.status_code == 200
+    assert '/api/v1/market/rs-blue-dots' in app_js.text
+    assert '/api/v1/market/multi-strategy-shortlist' in app_js.text
+    assert '/api/v1/screener/diagnostics' in app_js.text
 
 
 def test_trade_plan_api_returns_manual_review_payload():
