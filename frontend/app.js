@@ -14,8 +14,51 @@ async function refresh(){const q=dateQuery();const messages=[];$('regime').textC
  if(reportResult.status==='fulfilled'){const report=reportResult.value;const r=report.market_regime||{};$('regime').textContent=r.regime||'NOT EVALUABLE';$('regimeNote').textContent=r.summary||'Breadth unavailable';$('universe').textContent=r.universe_count??'—';$('reportDate').textContent=`Report date: ${report.report_date}`;renderSignals(report);renderSectors(report.sector_rotation||{});}else{const message=`Morning report: ${reportResult.reason.message}`;messages.push(message);$('regime').textContent='Unavailable';$('regimeNote').textContent=reportResult.reason.message;$('strategies').textContent=reportResult.reason.message;$('sectors').textContent='Sector rotation unavailable until the report API responds.'}
  if(freshResult.status==='fulfilled'){const fresh=freshResult.value;$('freshness').textContent=fresh.status;$('freshNote').textContent=`OHLCV ${fresh.latest_ohlcv_date||'—'} · Indicators ${fresh.latest_indicator_date||'—'} · ${fresh.benchmark_code||'Benchmark'} ${fresh.benchmark_rows??0} rows`;}else{messages.push(`Data freshness: ${freshResult.reason.message}`);$('freshness').textContent='Unavailable';$('freshNote').textContent=freshResult.reason.message}
  if(screenResult.status==='fulfilled')renderScreener(screenResult.value);else{messages.push(`Stock screener: ${screenResult.reason.message}`);$('screener').textContent=`Screener unavailable: ${screenResult.reason.message}`}
- showDashboardStatus(messages);
+ showDashboardStatus(messages);\n await refreshResearchPanels();\n}
+
+function moneyInr(value){return '₹'+Number(value||0).toLocaleString('en-IN',{maximumFractionDigits:0})}
+function renderBlueDots(data){
+ const root=$('blueDots');root.innerHTML='';const rows=data.signals||[];
+ if(!rows.length){root.textContent=data.counts?.BLUE_DOT===0?'No active Blue Dot signals for this date and configuration.':'No matching rows.';return}
+ for(const x of rows){const row=document.createElement('div');row.className='research-row';
+  const main=document.createElement('div');main.className='research-row-main';const symbol=document.createElement('strong');symbol.textContent=x.symbol;const tag=document.createElement('span');tag.className='research-tag '+(x.status==='BLUE_DOT'?'tag-active':'');tag.textContent=x.status;main.append(symbol,tag);
+  const meta=document.createElement('p');meta.className='research-meta';meta.textContent=x.sessions_since_rs_high==null?'Insufficient matched sessions':`RS high ${x.sessions_since_rs_high} session(s) ago · ${x.pct_below_price_52w_high}% below price high`;
+  const values=document.createElement('p');values.className='research-meta';values.textContent=`Close ${moneyInr(x.price_close)} · 252-session high ${moneyInr(x.price_252_session_high)} · RS line ${x.rs_line??'—'}`;
+  row.append(main,meta,values);root.append(row);
+ }
 }
+async function refreshBlueDots(){
+ const root=$('blueDots');if(!root)return;root.textContent='Calculating RS leadership…';$('blueDotSummary').textContent='Loading universe and benchmark coverage…';
+ const params=new URLSearchParams({lookback_sessions:$('blueDotLookback').value,active_sessions:$('blueDotActive').value,limit:'100'});
+ if($('asOf').value)params.set('as_of',$('asOf').value);
+ if($('blueDotIncludeInactive').checked)params.set('include_inactive','true');
+ try{const data=await api('/api/v1/market/rs-blue-dots?'+params.toString());$('blueDotSummary').textContent=`As of ${data.as_of} · Universe ${data.indicator_universe_count} · Active ${data.counts.BLUE_DOT} · Inactive ${data.counts.INACTIVE} · Not evaluable ${data.counts.NOT_EVALUABLE} · Benchmark sessions ${data.data_quality.benchmark_sessions}`;renderBlueDots(data)}
+ catch(e){$('blueDotSummary').textContent='Blue Dot API unavailable: '+e.message;root.textContent='Check benchmark history, indicator snapshots and API logs.'}
+}
+function renderConfluence(data){
+ const root=$('confluenceList');root.innerHTML='';const rows=data.candidates||[];
+ if(!rows.length){root.textContent='No candidates meet this confirmation threshold.';return}
+ for(const x of rows){const row=document.createElement('details');row.className='research-row';const summary=document.createElement('summary');summary.className='research-row-main';const symbol=document.createElement('strong');symbol.textContent=x.symbol;const tier=document.createElement('span');tier.className='research-tag';tier.textContent=x.tier.replaceAll('_',' ');const count=document.createElement('span');count.className='research-meta';count.textContent=x.confluence_count+'/4';summary.append(symbol,tier,count);row.append(summary);
+  const chips=document.createElement('div');chips.className='confluence-chips';
+  for(const [key,signal] of Object.entries(x.strategies||{})){const chip=document.createElement('span');chip.className='status-pill '+String(signal.status||'UNKNOWN').toLowerCase().replaceAll('_','-');chip.textContent=key.replaceAll('_',' ')+': '+(signal.status||'UNKNOWN')+(signal.stage?' · '+signal.stage:'');chips.append(chip)}
+  row.append(chips);const meta=document.createElement('p');meta.className='research-meta';meta.textContent=`Close ${moneyInr(x.close)} · RS percentile ${x.rs_percentile??'—'} · ${x.pct_from_52w_high??'—'}% from 52-week high`;row.append(meta);root.append(row)
+ }
+}
+async function refreshConfluence(){
+ const root=$('confluenceList');if(!root)return;root.textContent='Building cross-strategy shortlist…';$('confluenceSummary').textContent='Loading latest common signal date…';
+ const params=new URLSearchParams({min_confirmations:$('confluenceMinimum').value,limit:'100'});if($('asOf').value)params.set('as_of',$('asOf').value);
+ try{const data=await api('/api/v1/market/multi-strategy-shortlist?'+params.toString());$('confluenceSummary').textContent=`As of ${data.as_of} · ${data.total_candidates} candidates · Showing ${data.count} · Minimum ${data.min_confirmations} confirmations`;renderConfluence(data)}
+ catch(e){$('confluenceSummary').textContent='Confluence API unavailable: '+e.message;root.textContent='Verify strategy runs exist for the selected date.'}
+}
+async function refreshDiagnostics(){
+ const root=$('screenerDiagnostics');if(!root)return;root.innerHTML='Loading…';
+ try{const q=dateQuery();const data=await api('/api/v1/screener/diagnostics'+q);root.innerHTML='';const summary=document.createElement('p');summary.className='research-meta';summary.textContent=`As of ${data.as_of} · ${data.indicator_universe_count} indicator symbols · ${data.liquidity_evaluable_count} evaluable · ${data.liquidity_unknown_count} missing turnover`;root.append(summary);
+  for(const item of data.liquidity_threshold_sensitivity_inr||[]){const line=document.createElement('div');line.className='diagnostic-line';const label=document.createElement('span');label.textContent=`Minimum ${moneyInr(item.minimum_turnover_inr)}`;const count=document.createElement('strong');count.textContent=item.eligible_count.toLocaleString('en-IN');const track=document.createElement('div');track.className='diagnostic-track';const fill=document.createElement('i');const max=Math.max(1,data.liquidity_evaluable_count);fill.style.width=(item.eligible_count/max*100)+'%';track.append(fill);line.append(label,count);root.append(line,track)}
+  const note=document.createElement('p');note.className='research-footnote';note.textContent=data.turnover_proxy+' · '+(data.important_limitations||[]).join(' ');root.append(note)
+ }catch(e){root.textContent='Diagnostics unavailable: '+e.message}
+}
+async function refreshResearchPanels(){await Promise.allSettled([refreshBlueDots(),refreshConfluence(),refreshDiagnostics()])}
+
 $('refresh').addEventListener('click',refresh);$('tradeForm').addEventListener('submit',async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.target));for(const k of ['entry_price','stop_price','target_price','capital_inr','risk_pct'])data[k]=Number(data[k]);try{const p=await api('/api/v1/risk/trade-plan',{method:'POST',body:JSON.stringify(data)});$('planResult').innerHTML=`<strong>${p.symbol} · ${p.status}</strong><br>Quantity: <strong>${p.quantity}</strong> shares · Capital: ₹${p.capital_required_inr.toLocaleString('en-IN')}<br>Planned risk: ₹${p.planned_risk_inr.toLocaleString('en-IN')} · Reward/risk: ${p.reward_risk}R${p.warnings.length?`<ul>${p.warnings.map(x=>`<li>${x}</li>`).join('')}</ul>`:'<p class="positive">Within configured guardrails.</p>'}`}catch(err){$('planResult').textContent=err.message}});
 $('backtestForm').addEventListener('submit',async e=>{e.preventDefault();const data=Object.fromEntries(new FormData(e.target));data.initial_capital_inr=Number(data.initial_capital_inr);$('backtestResult').textContent='Running…';try{const r=await api('/api/v1/backtests/run',{method:'POST',body:JSON.stringify(data)});$('backtestResult').innerHTML=`<strong>Run #${r.backtest_run_id} · ${r.strategy_code}</strong><br>Return: ${r.total_return_pct}% · Trades: ${r.trade_count} · Win rate: ${r.win_rate_pct??'—'}%<br>Max drawdown: ${r.max_drawdown_pct}% · Profit factor: ${r.profit_factor??'—'}<br><span class="muted">${r.limitations.join(' · ')}</span>`}catch(err){$('backtestResult').textContent=err.message}});
 refresh();
@@ -24,3 +67,11 @@ async function refreshPortfolio(){const root=$('portfolioTrades');const summary=
 $('refreshPortfolio')?.addEventListener('click',refreshPortfolio);
 $('paperTradeForm')?.addEventListener('submit',async e=>{e.preventDefault();const payload=Object.fromEntries(new FormData(e.target));for(const k of ['entry_price','initial_stop','quantity'])payload[k]=Number(payload[k]);if(payload.target_price)payload.target_price=Number(payload.target_price);else delete payload.target_price;try{const result=await api('/api/v1/portfolio/trades',{method:'POST',body:JSON.stringify(payload)});$('portfolioSummary').textContent=`Recorded trade #${result.trade_id}. No broker order was placed.`;e.target.reset();await refreshPortfolio()}catch(err){$('portfolioSummary').textContent=err.message}});
 refreshPortfolio();
+
+$('refreshBlueDots')?.addEventListener('click',refreshBlueDots);
+$('blueDotLookback')?.addEventListener('change',refreshBlueDots);
+$('blueDotActive')?.addEventListener('change',refreshBlueDots);
+$('blueDotIncludeInactive')?.addEventListener('change',refreshBlueDots);
+$('refreshConfluence')?.addEventListener('click',refreshConfluence);
+$('confluenceMinimum')?.addEventListener('change',refreshConfluence);
+$('refreshDiagnostics')?.addEventListener('click',refreshDiagnostics);
