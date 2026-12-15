@@ -211,3 +211,14 @@ def test_sector_index_history_sync_uses_nselib_and_persists_sql(monkeypatch):
     with engine.connect() as conn:
         assert conn.execute(select(market_indices.c.index_name)).scalar_one() == "Nifty Bank"
         assert conn.execute(select(index_ohlcv.c.close)).scalar_one() == 104
+
+
+def test_long_nse_index_code_is_supported_consistently():
+    from app.data.nse_universe_sync import _index_code as universe_index_code
+    from app.data.nse_sector_index_history import _index_code as history_index_code
+
+    name = "Nifty MidSmall Financial Services"
+    expected = "NIFTY_MIDSMALL_FINANCIAL_SERVICES"
+    assert len(expected) > 32
+    assert universe_index_code(name, "SectoralIndices") == expected
+    assert history_index_code(name) == expected
