@@ -805,23 +805,26 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
         if latest_stock_date is None:
             raise HTTPException(404, "No EQ OHLCV history available for Blue Dot analysis")
 
-        latest_indicator_date = conn.execute(select(func.max(indicator_snapshots.c.trade_date)).where(
-            indicator_snapshots.c.series == "EQ",
-            indicator_snapshots.c.trade_date <= latest_stock_date,
-        )).scalar_one_or_none()
-        if latest_indicator_date is None:
-            raise HTTPException(404, "No EQ indicator universe available for Blue Dot analysis")
-
-        universe_symbols = select(indicator_snapshots.c.symbol).where(
-            indicator_snapshots.c.series == "EQ",
-            indicator_snapshots.c.trade_date == latest_indicator_date,
-        )
         latest_benchmark_date = conn.execute(select(func.max(index_ohlcv.c.trade_date)).where(
             index_ohlcv.c.index_code == benchmark_code,
             index_ohlcv.c.trade_date <= latest_stock_date,
         )).scalar_one_or_none()
         if latest_benchmark_date is None:
             raise HTTPException(422, f"No {benchmark_code} history available on or before {latest_stock_date}")
+
+        # Use the latest indicator universe no later than the actual benchmark
+        # session so a later snapshot cannot leak future symbols into this run.
+        latest_indicator_date = conn.execute(select(func.max(indicator_snapshots.c.trade_date)).where(
+            indicator_snapshots.c.series == "EQ",
+            indicator_snapshots.c.trade_date <= latest_benchmark_date,
+        )).scalar_one_or_none()
+        if latest_indicator_date is None:
+            raise HTTPException(404, "No EQ indicator universe available on or before the benchmark date")
+
+        universe_symbols = select(indicator_snapshots.c.symbol).where(
+            indicator_snapshots.c.series == "EQ",
+            indicator_snapshots.c.trade_date == latest_indicator_date,
+        )
 
         required_sessions = lookback_sessions + active_sessions - 1
         benchmark_rows = conn.execute(
