@@ -209,6 +209,10 @@ def test_rs_blue_dots_api_uses_latest_indicator_universe_and_returns_diagnostics
     assert payload["counts"]["BLUE_DOT"] == 1
     assert payload["indicator_universe_count"] == 1
     assert payload["data_quality"]["benchmark_sessions"] == 261
+    coverage = payload["data_quality"]["matched_session_coverage"]
+    assert coverage["symbols_with_stock_rows"] == 1
+    assert coverage["symbols_with_any_matched_sessions"] == 1
+    assert coverage["symbols_with_required_sessions"] == 1
 
 
 def test_rs_blue_dots_api_validates_window_and_pagination():
