@@ -211,6 +211,7 @@ def main() -> None:
         description="Ingest NSE EOD data, sync NIFTY 50, calculate indicators/strategies, and validate."
     )
     parser.add_argument("--batch-size", type=int, default=250)
+    parser.add_argument("--serve", action="store_true", help="Start the local dashboard after a successful refresh")
     parser.add_argument("--end-date", type=date.fromisoformat, default=date.today(),
                         help="Ingestion upper bound YYYY-MM-DD (defaults to today)")
     args = parser.parse_args()
