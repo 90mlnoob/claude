@@ -78,7 +78,7 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
         "low": ("low index value", "low index val", "low", "low index"),
         "close": ("closing index value", "close index value", "close index val", "close", "index value", "closing value"),
         "volume": ("volume", "shares traded", "total traded quantity", "traded qty"),
-        "turnover": ("turnover rs cr", "turnover rs cr ", "turnover rs crore", "turnover", "turn over"),
+        "turnover": ("turn over", "turnover rs cr", "turnover rs cr ", "turnover", "turnover rs crore"),
     }
     for raw in rows:
         normalized = {_key(k): v for k, v in raw.items()}
@@ -97,8 +97,10 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
         turnover = _number(selected["turnover"])
         turnover_header = next((_key(alias) for alias in aliases["turnover"]
                                 if normalized.get(_key(alias)) is not None), "")
-        if turnover is not None and ("cr" in turnover_header or "crore" in turnover_header):
-            # NSE historical index data commonly reports turnover in Rs. Crore.
+        if turnover is not None and (
+            "cr" in turnover_header or "crore" in turnover_header or turnover_header == "turn over"
+        ):
+            # nselib's NSE index_data exposes TURN_OVER in Rs. Crore.
             turnover *= 10_000_000
         output.append({
             "date": _date_value(selected["date"]), "open": opn, "high": high,
