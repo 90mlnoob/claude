@@ -14,7 +14,9 @@ async function refresh(){const q=dateQuery();const messages=[];$('regime').textC
  if(reportResult.status==='fulfilled'){const report=reportResult.value;const r=report.market_regime||{};$('regime').textContent=r.regime||'NOT EVALUABLE';$('regimeNote').textContent=r.summary||'Breadth unavailable';$('universe').textContent=r.universe_count??'—';$('reportDate').textContent=`Report date: ${report.report_date}`;renderSignals(report);renderSectors(report.sector_rotation||{});}else{const message=`Morning report: ${reportResult.reason.message}`;messages.push(message);$('regime').textContent='Unavailable';$('regimeNote').textContent=reportResult.reason.message;$('strategies').textContent=reportResult.reason.message;$('sectors').textContent='Sector rotation unavailable until the report API responds.'}
  if(freshResult.status==='fulfilled'){const fresh=freshResult.value;$('freshness').textContent=fresh.status;$('freshNote').textContent=`OHLCV ${fresh.latest_ohlcv_date||'—'} · Indicators ${fresh.latest_indicator_date||'—'} · ${fresh.benchmark_code||'Benchmark'} ${fresh.benchmark_rows??0} rows`;}else{messages.push(`Data freshness: ${freshResult.reason.message}`);$('freshness').textContent='Unavailable';$('freshNote').textContent=freshResult.reason.message}
  if(screenResult.status==='fulfilled')renderScreener(screenResult.value);else{messages.push(`Stock screener: ${screenResult.reason.message}`);$('screener').textContent=`Screener unavailable: ${screenResult.reason.message}`}
- showDashboardStatus(messages);\n await refreshResearchPanels();\n}
+ showDashboardStatus(messages);
+ await refreshResearchPanels();
+}
 
 function moneyInr(value){return '₹'+Number(value||0).toLocaleString('en-IN',{maximumFractionDigits:0})}
 function renderBlueDots(data){
