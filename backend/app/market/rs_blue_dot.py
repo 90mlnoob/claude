@@ -41,7 +41,7 @@ def calculate_blue_dots(
             grouped[str(row["symbol"])].append((trade_date, close, close / bench_close))
 
     output = []
-    required = lookback_sessions
+    required = lookback_sessions + active_sessions - 1
     for symbol, observations in grouped.items():
         observations.sort(key=lambda item: item[0])
         if len(observations) < required:
@@ -49,30 +49,45 @@ def calculate_blue_dots(
                 "symbol": symbol, "status": "NOT_EVALUABLE",
                 "reason": "INSUFFICIENT_MATCHED_SESSIONS",
                 "matched_sessions": len(observations),
+                "required_sessions": required,
             })
             continue
 
-        window = observations[-required:]
-        rs_values = [item[2] for item in window]
-        price_values = [item[1] for item in window]
-        current_rs = rs_values[-1]
-        current_price = price_values[-1]
-        rs_high = max(rs_values)
-        price_high = max(price_values)
-        rs_high_indices = [i for i, value in enumerate(rs_values) if value >= rs_high - 1e-12]
-        last_rs_high_idx = rs_high_indices[-1]
-        sessions_since_rs_high = len(window) - 1 - last_rs_high_idx
+        price_window = observations[-lookback_sessions:]
+        current_price = price_window[-1][1]
+        current_rs = price_window[-1][2]
+        price_high = max(item[1] for item in price_window)
+
+        # Evaluate whether an RS 252-session high actually occurred on any
+        # of the most recent active_sessions dates. Each candidate event is
+        # compared with its own trailing lookback, not merely the latest
+        # truncated 252-session window.
+        event_start = len(observations) - active_sessions
+        last_event_idx = None
+        event_rs_high = None
+        for idx in range(event_start, len(observations)):
+            window_start = idx - lookback_sessions + 1
+            if window_start < 0:
+                continue
+            rs_window = [item[2] for item in observations[window_start:idx + 1]]
+            rolling_high = max(rs_window)
+            if observations[idx][2] >= rolling_high - 1e-12:
+                last_event_idx = idx
+                event_rs_high = rolling_high
+
+        sessions_since_rs_high = (
+            len(observations) - 1 - last_event_idx if last_event_idx is not None else None
+        )
         price_below_own_high = current_price < price_high - 1e-10
-        rs_new_high_recent = sessions_since_rs_high < active_sessions
-        active = rs_new_high_recent and price_below_own_high
+        active = last_event_idx is not None and price_below_own_high
 
         output.append({
             "symbol": symbol,
             "status": "BLUE_DOT" if active else "INACTIVE",
-            "as_of": window[-1][0].isoformat(),
+            "as_of": observations[-1][0].isoformat(),
             "rs_line": round(current_rs, 8),
-            "rs_252_session_high": round(rs_high, 8),
-            "rs_at_252_session_high": current_rs >= rs_high - 1e-12,
+            "rs_252_session_high_at_event": round(event_rs_high, 8) if event_rs_high is not None else None,
+            "rs_high_event_within_active_window": last_event_idx is not None,
             "sessions_since_rs_high": sessions_since_rs_high,
             "price_close": round(current_price, 4),
             "price_252_session_high": round(price_high, 4),
@@ -81,7 +96,7 @@ def calculate_blue_dots(
             "lookback_sessions": lookback_sessions,
             "active_sessions": active_sessions,
             "matched_sessions": len(observations),
-            "definition": "RS 252-session high within active window while price remains below its own 252-session high",
+            "definition": "RS makes a rolling lookback-session high within the active window while price remains below its own rolling lookback-session high",
         })
     output.sort(key=lambda row: (
         row.get("status") != "BLUE_DOT",
