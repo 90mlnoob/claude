@@ -802,3 +802,64 @@ def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
         "execution_mode": "MANUAL_ONLY",
         "note": "Research signal only; no order is placed. RS line is calculated from matched daily closes and is not the existing RS percentile.",
     }
+
+
+
+@router.get("/api/v1/screener/diagnostics", tags=["dashboard", "data-quality"])
+def screener_diagnostics(as_of: date | None = None, series: str = "EQ"):
+    """Explain screener universe, data coverage and liquidity-gate sensitivity."""
+    from sqlalchemy import select, func
+    from app.indicators.engine import indicator_snapshots
+
+    with _market_engine().connect() as conn:
+        latest = conn.execute(select(func.max(indicator_snapshots.c.trade_date)).where(
+            indicator_snapshots.c.series == series.upper(),
+            indicator_snapshots.c.trade_date <= as_of if as_of else True,
+        )).scalar_one_or_none()
+        if latest is None:
+            raise HTTPException(404, "No indicator snapshots available")
+        rows = conn.execute(select(
+            indicator_snapshots.c.symbol,
+            indicator_snapshots.c.close,
+            indicator_snapshots.c.avg_volume_20,
+        ).where(
+            indicator_snapshots.c.series == series.upper(),
+            indicator_snapshots.c.trade_date == latest,
+        )).mappings().all()
+
+    thresholds = [500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000,
+                  20_000_000, 50_000_000]
+    counts = {str(value): 0 for value in thresholds}
+    missing_turnover = 0
+    evaluated = 0
+    for row in rows:
+        close = float(row["close"]) if row["close"] is not None else None
+        volume = float(row["avg_volume_20"]) if row["avg_volume_20"] is not None else None
+        turnover = close * volume if close is not None and volume is not None else None
+        if turnover is None:
+            missing_turnover += 1
+            continue
+        evaluated += 1
+        for threshold in thresholds:
+            if turnover >= threshold:
+                counts[str(threshold)] += 1
+
+    return {
+        "as_of": latest.isoformat(),
+        "series": series.upper(),
+        "indicator_universe_count": len(rows),
+        "liquidity_evaluable_count": evaluated,
+        "liquidity_unknown_count": missing_turnover,
+        "turnover_proxy": "avg_volume_20 * latest close; not true average traded value",
+        "liquidity_threshold_sensitivity_inr": [
+            {"minimum_turnover_inr": threshold, "eligible_count": counts[str(threshold)],
+             "rejected_count": evaluated - counts[str(threshold)]}
+            for threshold in thresholds
+        ],
+        "important_limitations": [
+            "Universe is the set of symbols with indicator snapshots on the selected date, not necessarily every current NSE EQ listing.",
+            "This diagnostic does not count symbols excluded before indicator generation.",
+            "The existing screener's default minimum turnover is INR 20,000,000 (INR 2 crore).",
+            "The screener API limit and frontend display limit can further reduce visible rows.",
+        ],
+    }
