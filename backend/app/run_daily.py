@@ -226,6 +226,10 @@ def main() -> None:
         result = run_daily(batch_size=args.batch_size, end_date=args.end_date)
         print(json.dumps(result, indent=2, default=str))
         print("\nDAILY PIPELINE: READY")
+        if args.serve:
+            import uvicorn
+            logger.info("Starting dashboard at http://127.0.0.1:8000/dashboard/")
+            uvicorn.run("app.main:app", host="127.0.0.1", port=8000, reload=False)
     except Exception as exc:
         logger.exception("Daily pipeline failed: %s", exc)
         print(json.dumps({"status": "FAILED", "error": str(exc)}, indent=2))
