@@ -220,7 +220,7 @@ def test_rs_blue_dots_includes_universe_symbols_with_no_price_rows(monkeypatch):
     from sqlalchemy import create_engine, insert
     from sqlalchemy.pool import StaticPool
     from app.api import routes
-    from app.data.bhavcopy import metadata as market_metadata
+    from app.data.bhavcopy import metadata as market_metadata, daily_ohlcv
     from app.indicators.engine import metadata as indicator_metadata, indicator_snapshots, index_ohlcv
 
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
@@ -234,6 +234,13 @@ def test_rs_blue_dots_includes_universe_symbols_with_no_price_rows(monkeypatch):
     } for i in range(261)]
     with engine.begin() as conn:
         conn.execute(insert(index_ohlcv), benchmark)
+        # Establish the latest EQ market session while keeping the selected
+        # indicator-universe symbol itself without any OHLCV rows.
+        conn.execute(insert(daily_ohlcv).values(
+            trade_date=start + timedelta(days=260), symbol="OUTSIDE_UNIVERSE", series="EQ",
+            open=100, high=100, low=100, close=100, volume=1000,
+            source_format="TEST", ingested_at=datetime(2026, 1, 1),
+        ))
         conn.execute(insert(indicator_snapshots).values(
             trade_date=start + timedelta(days=260), symbol="NO_PRICE_ROWS", series="EQ",
             price_basis="RAW", close=100, history_bars=0, weekly_history_bars=0,
