@@ -222,3 +222,60 @@ def test_long_nse_index_code_is_supported_consistently():
     assert len(expected) > 32
     assert universe_index_code(name, "SectoralIndices") == expected
     assert history_index_code(name) == expected
+
+
+def test_fetch_nselib_constituents_skips_indices_without_constituent_urls(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from app.data.nse_universe_sync import fetch_nselib_constituents
+
+    class FakeConfig:
+        index_constituent_list_urls = {"Nifty 50": "https://example.test/nifty50.csv"}
+
+    class FakeIndexData:
+        def get_class(self, category):
+            return FakeConfig()
+
+    class FakeIndices:
+        index_data = FakeIndexData()
+
+        def index_list(self, index_category):
+            return ["Nifty 50", "India Vix"]
+
+        def constituent_stock_list(self, index_category, index_name):
+            assert index_name == "Nifty 50"
+            return FakeFrame([{"Company Name": "ABC Ltd", "Industry": "Banks", "Symbol": "ABC",
+                               "Series": "EQ", "ISIN Code": "INE123456789"}])
+
+    monkeypatch.setitem(sys.modules, "nselib", SimpleNamespace(indices=FakeIndices()))
+    rows, errors = fetch_nselib_constituents(["BroadMarketIndices"])
+    assert not errors
+    assert [row["symbol"] for row in rows] == ["ABC"]
+
+
+def test_fetch_nselib_constituents_retries_transient_csv_parser_error(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    import pandas as pd
+    from app.data.nse_universe_sync import fetch_nselib_constituents
+
+    class FakeIndices:
+        calls = 0
+
+        def index_list(self, index_category):
+            return ["Nifty Bank"]
+
+        def constituent_stock_list(self, index_category, index_name):
+            self.calls += 1
+            if self.calls == 1:
+                raise pd.errors.ParserError("transient malformed CSV response")
+            return FakeFrame([{"Company Name": "ABC Ltd", "Industry": "Banks", "Symbol": "ABC",
+                               "Series": "EQ", "ISIN Code": "INE123456789"}])
+
+    fake_indices = FakeIndices()
+    monkeypatch.setitem(sys.modules, "nselib", SimpleNamespace(indices=fake_indices))
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    rows, errors = fetch_nselib_constituents(["SectoralIndices"])
+    assert not errors
+    assert fake_indices.calls == 2
+    assert [row["symbol"] for row in rows] == ["ABC"]
