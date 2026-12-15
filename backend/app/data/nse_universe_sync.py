@@ -87,8 +87,17 @@ def _key(value: Any) -> str:
 
 
 def _index_code(name: str, category: str) -> str:
+    """Return the canonical code shared with the index OHLCV importer.
+
+    The category remains metadata in nse_universe_indices; it must not be
+    embedded in the key used by market_indices/index_ohlcv. For example,
+    both the Nifty Bank membership snapshot and its history use NIFTY_BANK.
+    """
     slug = re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_")
-    return f"{category.upper()}_{slug}"[:80]
+    code = slug if slug.startswith("NIFTY") else f"NIFTY_{slug}"
+    if len(code) > 32:
+        raise ValueError(f"Canonical NSE index code exceeds 32 characters: {code}")
+    return code
 
 
 def _json_safe(value: Any) -> Any:
