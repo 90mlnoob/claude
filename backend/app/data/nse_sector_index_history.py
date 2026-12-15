@@ -66,12 +66,12 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
     output = []
     aliases = {
         "date": ("index date", "date", "trade date", "timestamp", "index"),
-        "open": ("open index value", "open", "open index"),
-        "high": ("high index value", "high", "high index"),
-        "low": ("low index value", "low", "low index"),
-        "close": ("closing index value", "close index value", "close", "index value", "closing value"),
-        "volume": ("volume", "shares traded", "total traded quantity"),
-        "turnover": ("turnover rs cr", "turnover rs cr ", "turnover", "turnover rs crore"),
+        "open": ("open index value", "open index val", "open", "open index"),
+        "high": ("high index value", "high index val", "high", "high index"),
+        "low": ("low index value", "low index val", "low", "low index"),
+        "close": ("closing index value", "close index value", "close index val", "close", "index value", "closing value"),
+        "volume": ("volume", "shares traded", "total traded quantity", "traded qty"),
+        "turnover": ("turn over", "turnover rs cr", "turnover rs cr ", "turnover", "turnover rs crore"),
     }
     for raw in rows:
         normalized = {_key(k): v for k, v in raw.items()}
@@ -90,8 +90,10 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
         turnover = _number(selected["turnover"])
         turnover_header = next((_key(alias) for alias in aliases["turnover"]
                                 if normalized.get(_key(alias)) is not None), "")
-        if turnover is not None and ("cr" in turnover_header or "crore" in turnover_header):
-            # NSE historical index data commonly reports turnover in Rs. Crore.
+        if turnover is not None and (
+            "cr" in turnover_header or "crore" in turnover_header or turnover_header == "turn over"
+        ):
+            # nselib's NSE index_data exposes TURN_OVER in Rs. Crore.
             turnover *= 10_000_000
         output.append({
             "date": _date_value(selected["date"]), "open": opn, "high": high,
