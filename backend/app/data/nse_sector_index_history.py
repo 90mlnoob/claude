@@ -112,7 +112,10 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
 
 def _index_code(index_name: str) -> str:
     slug = re.sub(r"[^A-Z0-9]+", "_", index_name.upper()).strip("_")
-    return slug if slug.startswith("NIFTY") else f"NIFTY_{slug}"
+    code = slug if slug.startswith("NIFTY") else f"NIFTY_{slug}"
+    if len(code) > 64:
+        raise ValueError(f"Canonical NSE index code exceeds 64 characters: {code}")
+    return code
 
 
 def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,

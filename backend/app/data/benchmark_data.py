@@ -26,7 +26,7 @@ from app.data.bhavcopy import make_engine
 metadata = MetaData()
 market_indices = Table(
     "market_indices", metadata,
-    Column("index_code", String(32), primary_key=True),
+    Column("index_code", String(64), primary_key=True),
     Column("index_name", String(128), nullable=False),
     Column("exchange_code", String(16), nullable=False, default="NSE"),
     Column("is_benchmark", String(1), nullable=False, default="N"),
@@ -36,7 +36,7 @@ market_indices = Table(
 index_ohlcv = Table(
     "index_ohlcv", metadata,
     Column("trade_date", Date, primary_key=True),
-    Column("index_code", String(32), primary_key=True),
+    Column("index_code", String(64), primary_key=True),
     Column("open", Numeric(18, 4), nullable=False),
     Column("high", Numeric(18, 4), nullable=False),
     Column("low", Numeric(18, 4), nullable=False),
@@ -50,7 +50,7 @@ index_ohlcv = Table(
 benchmark_runs = Table(
     "benchmark_data_import_runs", metadata,
     Column("id", BigInteger().with_variant(Integer, "sqlite"), primary_key=True, autoincrement=True),
-    Column("index_code", String(32), nullable=False),
+    Column("index_code", String(64), nullable=False),
     Column("source_file", String(255), nullable=False),
     Column("source_sha256", String(64), nullable=False),
     Column("started_at", DateTime, nullable=False),
