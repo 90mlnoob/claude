@@ -254,5 +254,5 @@ def test_niftyindices_fallback_does_not_fill_missing_ohlc_from_close():
 
 
 def test_niftyindices_names_map_known_nselib_display_names():
-    assert _niftyindices_index_name("Nifty500 Healthcare") == "NIFTY500 HEALTH"
+    assert _niftyindices_index_name("Nifty500 Healthcare") == "NIFTY500 HEALTHCARE"
     assert _niftyindices_index_name("Nifty MidSmall IT & Telecom") == "NIFTY MIDSMALL IT & TELECOM"
