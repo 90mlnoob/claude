@@ -215,6 +215,40 @@ def test_rs_blue_dots_api_uses_latest_indicator_universe_and_returns_diagnostics
     assert coverage["symbols_with_required_sessions"] == 1
 
 
+def test_rs_blue_dots_includes_universe_symbols_with_no_price_rows(monkeypatch):
+    from datetime import date, datetime, timedelta
+    from sqlalchemy import create_engine, insert
+    from sqlalchemy.pool import StaticPool
+    from app.api import routes
+    from app.indicators.engine import metadata, indicator_snapshots, index_ohlcv
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    metadata.create_all(engine)
+    start = date(2025, 1, 1)
+    benchmark = [{
+        "trade_date": start + timedelta(days=i), "index_code": "NIFTY_50",
+        "open": 100, "high": 100, "low": 100, "close": 100,
+        "recorded_at": datetime(2026, 1, 1),
+    } for i in range(261)]
+    with engine.begin() as conn:
+        conn.execute(insert(index_ohlcv), benchmark)
+        conn.execute(insert(indicator_snapshots).values(
+            trade_date=start + timedelta(days=260), symbol="NO_PRICE_ROWS", series="EQ",
+            price_basis="RAW", close=100, history_bars=0, weekly_history_bars=0,
+            benchmark_code="NIFTY_50", calculation_version="test",
+            calculated_at=datetime(2026, 1, 1),
+        ))
+    monkeypatch.setattr(routes, "_market_engine", lambda: engine)
+    response = client.get("/api/v1/market/rs-blue-dots?include_inactive=true")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["indicator_universe_count"] == 1
+    assert payload["counts"]["NOT_EVALUABLE"] == 1
+    assert payload["signals"][0]["symbol"] == "NO_PRICE_ROWS"
+    assert payload["signals"][0]["matched_sessions"] == 0
+    assert payload["data_quality"]["matched_session_coverage"]["symbols_with_zero_matched_sessions"] == 1
+
+
 def test_rs_blue_dots_api_validates_window_and_pagination():
     response = client.get("/api/v1/market/rs-blue-dots?active_sessions=0")
     assert response.status_code == 400
