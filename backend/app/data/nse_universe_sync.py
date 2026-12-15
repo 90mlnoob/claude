@@ -151,6 +151,7 @@ def normalize_constituents(frame: Any, *, index_name: str, category: str,
             "snapshot_date": snapshot_date,
             "index_code": _index_code(index_name, category),
             "index_category": category,
+            "index_name": index_name,
             "symbol": symbol,
             "series": series,
             "company_name": str(values["company_name"]).strip() if values["company_name"] else None,
@@ -221,7 +222,7 @@ def persist_snapshot(engine, rows: list[dict[str, Any]], *, categories: list[str
     for row in rows:
         index_meta[row["index_code"]] = {
             "index_code": row["index_code"],
-            "index_name": row["sector_name"] or row["index_code"].split("_", 1)[-1].replace("_", " "),
+            "index_name": row.get("index_name") or row["sector_name"] or row["index_code"],
             "index_category": row.get("index_category") or ("SectoralIndices" if row.get("sector_name") else "UNKNOWN"),
             "source_name": row["source_name"], "is_active": 1,
             "last_seen_snapshot_date": snapshot_date, "updated_at": started,
@@ -239,7 +240,7 @@ def persist_snapshot(engine, rows: list[dict[str, Any]], *, categories: list[str
         with engine.begin() as conn:
             _upsert(conn, index_catalog, list(index_meta.values()), ("index_code",))
             membership_rows = [
-                {key: value for key, value in row.items() if key != "index_category"}
+                {key: value for key, value in row.items() if key not in {"index_category", "index_name"}}
                 for row in rows
             ]
             _upsert(conn, index_memberships, membership_rows,
