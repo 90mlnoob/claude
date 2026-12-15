@@ -11,11 +11,14 @@ import csv
 import re
 import sys
 import tempfile
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select, func
+
 from app.data.benchmark_data import import_index_file
+from app.indicators.engine import index_ohlcv
 from app.data.bhavcopy import make_engine
 
 
@@ -64,14 +67,18 @@ def _number(value: Any, *, required: bool = False):
 def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
     rows = _records(frame)
     output = []
+    # nselib's capital_market.index_data() currently exposes NSE's
+    # canonical column names (TIMESTAMP, OPEN_INDEX_VAL, HIGH_INDEX_VAL,
+    # LOW_INDEX_VAL, CLOSE_INDEX_VAL, TRADED_QTY, TURN_OVER). Keep the
+    # human-readable aliases too because older nselib releases used them.
     aliases = {
         "date": ("index date", "date", "trade date", "timestamp", "index"),
-        "open": ("open index value", "open", "open index"),
-        "high": ("high index value", "high", "high index"),
-        "low": ("low index value", "low", "low index"),
-        "close": ("closing index value", "close index value", "close", "index value", "closing value"),
-        "volume": ("volume", "shares traded", "total traded quantity"),
-        "turnover": ("turnover rs cr", "turnover rs cr ", "turnover", "turnover rs crore"),
+        "open": ("open index value", "open index val", "open", "open index"),
+        "high": ("high index value", "high index val", "high", "high index"),
+        "low": ("low index value", "low index val", "low", "low index"),
+        "close": ("closing index value", "close index value", "close index val", "close", "index value", "closing value"),
+        "volume": ("volume", "shares traded", "total traded quantity", "traded qty"),
+        "turnover": ("turnover rs cr", "turnover rs cr ", "turnover rs crore", "turnover", "turn over"),
     }
     for raw in rows:
         normalized = {_key(k): v for k, v in raw.items()}
@@ -121,9 +128,15 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
     results, errors = [], []
     for name in names:
         try:
+            code = _index_code(name)
+            with engine.connect() as conn:
+                latest_existing = conn.execute(
+                    select(func.max(index_ohlcv.c.trade_date)).where(index_ohlcv.c.index_code == code)
+                ).scalar_one_or_none()
+            index_from = max(from_date, latest_existing - timedelta(days=10)) if latest_existing else from_date
             frame = capital_market.index_data(
                 index=name,
-                from_date=from_date.strftime("%d-%m-%Y"),
+                from_date=index_from.strftime("%d-%m-%Y"),
                 to_date=to_date.strftime("%d-%m-%Y"),
             )
             rows = normalize_index_history(frame)
@@ -135,11 +148,12 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
                 writer.writerows(rows)
                 temp_path = Path(handle.name)
             try:
-                imported = import_index_file(engine, temp_path, index_code=_index_code(name),
+                imported = import_index_file(engine, temp_path, index_code=code,
                                              index_name=name, is_benchmark=False)
             finally:
                 temp_path.unlink(missing_ok=True)
-            results.append({"index_name": name, "index_code": _index_code(name), **imported})
+            results.append({"index_name": name, "index_code": code,
+                            "from_date": index_from.isoformat(), **imported})
         except Exception as exc:
             errors.append({"index_name": name, "error": str(exc)[:500]})
     if not results:

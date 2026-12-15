@@ -143,3 +143,55 @@ def test_all_invalid_file_is_still_retained_with_quality_issue():
     with engine.connect() as conn:
         assert conn.execute(select(func.count()).select_from(raw_bhavcopy)).scalar_one() == 1
         assert conn.execute(select(func.count()).select_from(data_quality_issues)).scalar_one() == 1
+
+
+def test_persist_upserts_ohlcv_without_breaking_listing_map_foreign_key():
+    from sqlalchemy import event, text
+
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(dbapi_connection, _connection_record):
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
+    metadata.create_all(engine)
+    with engine.begin() as conn:
+        conn.execute(text("""
+            CREATE TABLE daily_ohlcv_listing_map (
+                trade_date DATE NOT NULL,
+                symbol VARCHAR(32) NOT NULL,
+                series VARCHAR(8) NOT NULL,
+                listing_id INTEGER NOT NULL,
+                PRIMARY KEY (trade_date, symbol, series),
+                FOREIGN KEY (trade_date, symbol, series)
+                    REFERENCES daily_ohlcv (trade_date, symbol, series)
+            )
+        """))
+
+    first = """SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,TOTTRDQTY,TIMESTAMP
+RELIANCE,EQ,100,110,99,108,1000,17-Nov-2026
+"""
+    corrected = """SYMBOL,SERIES,OPEN,HIGH,LOW,CLOSE,TOTTRDQTY,TIMESTAMP
+RELIANCE,EQ,100,112,99,111,1200,17-Nov-2026
+"""
+
+    assert persist_bhavcopy(engine, date(2026, 11, 17), first) == 1
+    with engine.begin() as conn:
+        conn.execute(text("""
+            INSERT INTO daily_ohlcv_listing_map
+                (trade_date, symbol, series, listing_id)
+            VALUES ('2026-11-17', 'RELIANCE', 'EQ', 42)
+        """))
+
+    # Re-ingesting a corrected bhavcopy updates the existing parent row in
+    # place, preserving the dependent listing-map row and FK relationship.
+    assert persist_bhavcopy(engine, date(2026, 11, 17), corrected) == 1
+    with engine.connect() as conn:
+        bar = conn.execute(select(daily_ohlcv)).mappings().one()
+        mapping = conn.execute(text(
+            "SELECT listing_id FROM daily_ohlcv_listing_map"
+        )).scalar_one()
+
+    assert bar["close"] == Decimal("111.0000")
+    assert bar["volume"] == 1200
+    assert mapping == 42

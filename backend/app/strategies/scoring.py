@@ -23,7 +23,7 @@ def score_candidate(*, components: Mapping[str,float|None], weights: Mapping[str
     status="REJECTED" if any(x in reasons for x in ("BELOW_MINIMUM_LIQUIDITY","NON_POSITIVE_REWARD_RISK")) else (
         "NOT_EVALUABLE" if score is None or (require_liquidity and avg_turnover_inr is None) else "ELIGIBLE_FOR_REVIEW")
     return {"score":round(score,2) if score is not None else None,"coverage_pct":coverage,
-            "status":status,"components":dict(components),"weights_used":{k:v[1] for k,v in available.items()},
+            "status":status,"components":dict(components),"component_weights":w,"weights_used":{k:v[1] for k,v in available.items()},
             "avg_turnover_proxy_inr":round(avg_turnover_inr,2) if avg_turnover_inr is not None else None,
             "risk_reward":risk_reward,"reason_codes":reasons,
             "score_band":("HIGHEST_PRIORITY" if score is not None and score>=85 else "STRONG" if score is not None and score>=75 else "WATCHLIST" if score is not None and score>=65 else "LOWER_PRIORITY")}

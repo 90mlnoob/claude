@@ -248,14 +248,55 @@ def persist_bhavcopy(engine: Engine, trade_date: date, csv_text: str | bytes, so
         conn.execute(raw_bhavcopy.update().where(
             raw_bhavcopy.c.trade_date == trade_date
         ).values(source_format=source_format))
-        # Replace the session atomically so a corrected NSE republish removes
-        # stale normalized rows and stale quality issues for this date.
-        conn.execute(delete(daily_ohlcv).where(daily_ohlcv.c.trade_date == trade_date))
+        # Upsert normalized candles in place. daily_ohlcv is referenced by
+        # daily_ohlcv_listing_map, so deleting a session before reinserting it
+        # violates the FK and can also discard mapping relationships. Rows
+        # absent from a corrected republish are deliberately retained until
+        # their dependent listing-map records are reconciled.
+        if rows:
+            if dialect == "mysql":
+                stmt = mysql_insert(daily_ohlcv).values(rows)
+                conn.execute(stmt.on_duplicate_key_update(
+                    isin=stmt.inserted.isin,
+                    open=stmt.inserted.open,
+                    high=stmt.inserted.high,
+                    low=stmt.inserted.low,
+                    close=stmt.inserted.close,
+                    last_price=stmt.inserted.last_price,
+                    previous_close=stmt.inserted.previous_close,
+                    volume=stmt.inserted.volume,
+                    turnover_inr=stmt.inserted.turnover_inr,
+                    trades=stmt.inserted.trades,
+                    source_format=stmt.inserted.source_format,
+                    ingested_at=stmt.inserted.ingested_at,
+                ))
+            elif dialect == "sqlite":
+                stmt = sqlite_insert(daily_ohlcv).values(rows)
+                conn.execute(stmt.on_conflict_do_update(
+                    index_elements=["trade_date", "symbol", "series"],
+                    set_={
+                        "isin": stmt.excluded.isin,
+                        "open": stmt.excluded.open,
+                        "high": stmt.excluded.high,
+                        "low": stmt.excluded.low,
+                        "close": stmt.excluded.close,
+                        "last_price": stmt.excluded.last_price,
+                        "previous_close": stmt.excluded.previous_close,
+                        "volume": stmt.excluded.volume,
+                        "turnover_inr": stmt.excluded.turnover_inr,
+                        "trades": stmt.excluded.trades,
+                        "source_format": stmt.excluded.source_format,
+                        "ingested_at": stmt.excluded.ingested_at,
+                    },
+                ))
+            else:
+                raise RuntimeError(f"Unsupported SQL dialect: {dialect}; supported: MySQL, SQLite")
+
+        # Quality issues are session-scoped diagnostics and can be replaced
+        # safely because no downstream table references their generated IDs.
         conn.execute(delete(data_quality_issues).where(
             data_quality_issues.c.trade_date == trade_date
         ))
-        if rows:
-            conn.execute(daily_ohlcv.insert(), rows)
         if issues:
             conn.execute(data_quality_issues.insert(), issues)
     if not rows:

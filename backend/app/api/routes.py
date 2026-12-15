@@ -295,11 +295,11 @@ def morning_report(as_of: date | None = None, series: str = "EQ"):
         signal_counts={}
         top_signals={}
         for code in strategy_codes:
-            rows=conn.execute(select(signals.c.symbol,signals.c.status,signals.c.score,signals.c.explanation).where(
+            rows=conn.execute(select(signals.c.symbol,signals.c.status,signals.c.score,signals.c.explanation,signals.c.conditions_json).where(
                 signals.c.strategy_code==code,signals.c.series==series.upper(),signals.c.signal_date==latest).order_by(signals.c.score.desc()).limit(20)).mappings().all()
             signal_counts[code]={"rows":len(rows),"statuses":{}}
             for row in rows: signal_counts[code]["statuses"][row["status"]]=signal_counts[code]["statuses"].get(row["status"],0)+1
-            top_signals[code]=[{"symbol":r["symbol"],"status":r["status"],"score":float(r["score"]) if r["score"] is not None else None,"explanation":r["explanation"]} for r in rows]
+            top_signals[code]=[{"symbol":r["symbol"],"status":r["status"],"score":float(r["score"]) if r["score"] is not None else None,"explanation":r["explanation"],"conditions":r["conditions_json"]} for r in rows]
     try: regime=market_regime(as_of=latest,series=series)
     except HTTPException as exc: regime={"regime":"NOT_EVALUABLE","detail":exc.detail}
     try: sectors=sector_rotation(as_of=latest)
@@ -364,6 +364,38 @@ def composite_screener(as_of: date | None = None, series: str = "EQ", limit: int
     try: regime=market_regime(as_of=latest,series=series)
     except HTTPException: regime={"regime":"NOT_EVALUABLE"}
     market_score={"RISK_ON":100.0,"MIXED":50.0,"RISK_OFF":0.0}.get(regime.get("regime"))
+    sector_score_by_symbol = {}
+    sector_data_status = "NOT_EVALUABLE"
+    try:
+        sector_report = sector_rotation_from_constituents(as_of=latest)
+        sector_scores = {row["index_code"]: row.get("sector_score") for row in sector_report.get("sectors", [])}
+        from sqlalchemy import MetaData, Table, select, func, and_
+        meta = MetaData()
+        memberships = Table("nse_universe_index_memberships", meta, autoload_with=engine)
+        catalog = Table("nse_universe_indices", meta, autoload_with=engine)
+        latest_memberships = select(
+            memberships.c.index_code,
+            func.max(memberships.c.snapshot_date).label("snapshot_date"),
+        ).where(memberships.c.snapshot_date <= latest).group_by(memberships.c.index_code).subquery()
+        with engine.connect() as conn:
+            member_rows = conn.execute(select(
+                memberships.c.symbol, memberships.c.index_code
+            ).join(latest_memberships, and_(
+                latest_memberships.c.index_code == memberships.c.index_code,
+                latest_memberships.c.snapshot_date == memberships.c.snapshot_date,
+            )).join(catalog, catalog.c.index_code == memberships.c.index_code).where(
+                catalog.c.index_category == "SectoralIndices",
+                memberships.c.series == series.upper(),
+            )).mappings().all()
+        for member in member_rows:
+            score = sector_scores.get(member["index_code"])
+            if score is not None:
+                sector_score_by_symbol[member["symbol"]] = max(
+                    sector_score_by_symbol.get(member["symbol"], 0.0), float(score)
+                )
+        sector_data_status = "AVAILABLE" if sector_score_by_symbol else "NO_MAPPED_SECTOR_SCORES"
+    except (HTTPException, SQLAlchemyError, KeyError, TypeError, ValueError):
+        sector_data_status = "NOT_EVALUABLE"
     from app.fundamentals.can_slim import evaluate_can_slim
     results=[]
     for snap in snaps:
@@ -381,7 +413,7 @@ def composite_screener(as_of: date | None = None, series: str = "EQ", limit: int
         vr=float(snap["volume_ratio_20"]) if snap["volume_ratio_20"] is not None else None
         dist=float(snap["pct_from_52w_high"]) if snap["pct_from_52w_high"] is not None else None
         pv_score=(0.6*min(100.0,max(0.0,vr*50))+0.4*min(100.0,max(0.0,100+4*dist))) if vr is not None and dist is not None else None
-        components={"market_condition":market_score,"sector_strength":None,"minervini_trend_template":min_score,
+        components={"market_condition":market_score,"sector_strength":sector_score_by_symbol.get(symbol),"minervini_trend_template":min_score,
             "relative_strength":rs_score,"can_slim_fundamentals":can_score,"price_volume":pv_score,
             "vcp_base_quality":vcp_score,"risk_reward":None}
         scored=score_candidate(components=components,avg_turnover_inr=turnover,min_turnover_inr=min_turnover_inr)
@@ -390,7 +422,7 @@ def composite_screener(as_of: date | None = None, series: str = "EQ", limit: int
     results.sort(key=lambda x:(x["score"] is not None,x["score"] or -1),reverse=True)
     return {"as_of":latest.isoformat(),"series":series.upper(),"market_regime":regime.get("regime"),
         "count":min(limit,len(results)),"total_candidates":len(results),"candidates":results[:limit],
-        "notes":["Sector component is unknown until a point-in-time symbol-to-sector mapping is imported.",
+        "notes":[f"Sector-strength mapping status: {sector_data_status}; mapped symbols use the best available sector score across their NSE sector-index memberships.",
         "Liquidity uses avg_volume_20 × latest close as a turnover proxy, not true average traded value.",
         "Risk/reward is unknown until a stop and target are supplied; missing components are renormalized.",
         "Fundamentals are included only when reported_date is on or before the screen date."]}
@@ -744,3 +776,326 @@ def nse_equity_universe(snapshot_date: date | None = None, traded_within_days: i
                 row[key] = value.isoformat()
     return {"snapshot_date": snap.isoformat(), "traded_within_days": traded_within_days,
             "count": len(records), "symbols": records}
+
+
+
+@router.get("/api/v1/market/rs-blue-dots", tags=["market-context"])
+def rs_blue_dots(as_of: date | None = None, active_sessions: int = 10,
+                 lookback_sessions: int = 252, limit: int = 100,
+                 offset: int = 0, include_inactive: bool = False):
+    """Find early RS-line leaders, using only the current stored EQ indicator universe."""
+    from sqlalchemy import select, func
+    from app.data.bhavcopy import daily_ohlcv
+    from app.indicators.engine import index_ohlcv, indicator_snapshots
+    from app.market.rs_blue_dot import calculate_blue_dots
+
+    if active_sessions < 1 or active_sessions > lookback_sessions:
+        raise HTTPException(400, "active_sessions must be between 1 and lookback_sessions")
+    if lookback_sessions < 2 or lookback_sessions > 504:
+        raise HTTPException(400, "lookback_sessions must be between 2 and 504")
+    if limit < 1 or limit > 1000 or offset < 0 or offset > 100000:
+        raise HTTPException(400, "limit must be 1..1000 and offset must be 0..100000")
+
+    benchmark_code = _benchmark_index_code()
+    with _market_engine().connect() as conn:
+        latest_stock_date = conn.execute(select(func.max(daily_ohlcv.c.trade_date)).where(
+            daily_ohlcv.c.series == "EQ",
+            daily_ohlcv.c.trade_date <= as_of if as_of else True,
+        )).scalar_one_or_none()
+        if latest_stock_date is None:
+            raise HTTPException(404, "No EQ OHLCV history available for Blue Dot analysis")
+
+        latest_benchmark_date = conn.execute(select(func.max(index_ohlcv.c.trade_date)).where(
+            index_ohlcv.c.index_code == benchmark_code,
+            index_ohlcv.c.trade_date <= latest_stock_date,
+        )).scalar_one_or_none()
+        if latest_benchmark_date is None:
+            raise HTTPException(422, f"No {benchmark_code} history available on or before {latest_stock_date}")
+
+        # Use the latest indicator universe no later than the actual benchmark
+        # session so a later snapshot cannot leak future symbols into this run.
+        latest_indicator_date = conn.execute(select(func.max(indicator_snapshots.c.trade_date)).where(
+            indicator_snapshots.c.series == "EQ",
+            indicator_snapshots.c.trade_date <= latest_benchmark_date,
+        )).scalar_one_or_none()
+        if latest_indicator_date is None:
+            raise HTTPException(404, "No EQ indicator universe available on or before the benchmark date")
+
+        universe_symbols = conn.execute(select(indicator_snapshots.c.symbol).where(
+            indicator_snapshots.c.series == "EQ",
+            indicator_snapshots.c.trade_date == latest_indicator_date,
+        )).scalars().all()
+
+        required_sessions = lookback_sessions + active_sessions - 1
+        benchmark_rows = conn.execute(
+            select(index_ohlcv.c.trade_date, index_ohlcv.c.close).where(
+                index_ohlcv.c.index_code == benchmark_code,
+                index_ohlcv.c.trade_date <= latest_benchmark_date,
+            ).order_by(index_ohlcv.c.trade_date.desc()).limit(required_sessions)
+        ).mappings().all()
+        benchmark_rows = list(reversed([dict(row) for row in benchmark_rows]))
+        if len(benchmark_rows) < required_sessions:
+            raise HTTPException(422, f"Insufficient {benchmark_code} history: {len(benchmark_rows)} matched sessions; {required_sessions} required")
+
+        latest = benchmark_rows[-1]["trade_date"]
+        first_date = benchmark_rows[0]["trade_date"]
+        stock_rows = conn.execute(
+            select(daily_ohlcv.c.trade_date, daily_ohlcv.c.symbol, daily_ohlcv.c.close).where(
+                daily_ohlcv.c.series == "EQ",
+                daily_ohlcv.c.symbol.in_(universe_symbols),
+                daily_ohlcv.c.trade_date >= first_date,
+                daily_ohlcv.c.trade_date <= latest,
+            ).order_by(daily_ohlcv.c.symbol, daily_ohlcv.c.trade_date)
+        ).mappings().all()
+
+    results = calculate_blue_dots(
+        stock_rows, benchmark_rows, as_of=latest,
+        lookback_sessions=lookback_sessions, active_sessions=active_sessions,
+    )
+    # Symbols with no stock candles in the requested benchmark window must
+    # remain visible as NOT_EVALUABLE instead of silently disappearing.
+    result_symbols = {row["symbol"] for row in results}
+    for symbol in universe_symbols:
+        if symbol not in result_symbols:
+            results.append({
+                "symbol": symbol, "status": "NOT_EVALUABLE",
+                "reason": "NO_MATCHED_STOCK_BENCHMARK_SESSIONS",
+                "matched_sessions": 0, "required_sessions": required_sessions,
+                "as_of": None, "rs_line": None, "price_close": None,
+                "price_lookback_high": None,
+                "data_note": "No stock candles matched the benchmark sessions in the requested window.",
+            })
+    benchmark_dates = {row["trade_date"] for row in benchmark_rows}
+    raw_stock_counts = {}
+    matched_counts = {}
+    for row in stock_rows:
+        symbol = str(row["symbol"])
+        raw_stock_counts[symbol] = raw_stock_counts.get(symbol, 0) + 1
+        if row["trade_date"] in benchmark_dates and row["close"] is not None and float(row["close"]) > 0:
+            matched_counts[symbol] = matched_counts.get(symbol, 0) + 1
+    matched_values = sorted(matched_counts.get(symbol, 0) for symbol in universe_symbols)
+    matched_summary = {
+        "symbols_in_indicator_universe": len(universe_symbols),
+        "symbols_with_stock_rows": sum(1 for symbol in universe_symbols if raw_stock_counts.get(symbol, 0) > 0),
+        "symbols_with_any_matched_sessions": sum(1 for value in matched_values if value > 0),
+        "symbols_with_zero_matched_sessions": sum(1 for value in matched_values if value == 0),
+        "symbols_with_required_sessions": sum(1 for value in matched_values if value >= required_sessions),
+        "min_matched_sessions": matched_values[0] if matched_values else 0,
+        "median_matched_sessions": matched_values[len(matched_values) // 2] if matched_values else 0,
+        "max_matched_sessions": matched_values[-1] if matched_values else 0,
+        "sample_symbols": [
+            {"symbol": symbol, "stock_rows": raw_stock_counts.get(symbol, 0),
+             "matched_sessions": matched_counts.get(symbol, 0)}
+            for symbol in list(raw_stock_counts)[:10]
+        ],
+    }
+    status_counts = {
+        status: sum(1 for row in results if row["status"] == status)
+        for status in ("BLUE_DOT", "INACTIVE", "NOT_EVALUABLE")
+    }
+    visible = results if include_inactive else [row for row in results if row["status"] == "BLUE_DOT"]
+    return {
+        "as_of": latest.isoformat(),
+        "benchmark": benchmark_code,
+        "universe": "symbols with EQ indicator snapshots on the latest available indicator date",
+        "indicator_universe_date": latest_indicator_date.isoformat(),
+        "indicator_universe_count": len(universe_symbols),
+        "lookback_sessions": lookback_sessions,
+        "active_sessions": active_sessions,
+        "counts": status_counts,
+        "count": len(visible),
+        "total": len(visible),
+        "limit": limit,
+        "offset": offset,
+        "signals": visible[offset:offset + limit],
+        "execution_mode": "MANUAL_ONLY",
+        "methodology": {
+            "definition": "RS line (stock close / benchmark close) makes a strict new rolling lookback-session high within the active window while stock price remains below its own rolling lookback-session high.",
+            "rs_line": "Matched daily stock close divided by matched NIFTY benchmark close; distinct from RS percentile.",
+            "active_window": f"Latest {active_sessions} matched sessions, including the latest session.",
+            "price_condition": "Latest close is below the highest close in the latest lookback window.",
+        },
+        "data_quality": {
+            "benchmark_sessions": len(benchmark_rows),
+            "required_benchmark_sessions": required_sessions,
+            "stock_rows_loaded": len(stock_rows),
+            "matched_session_coverage": matched_summary,
+            "not_evaluable_count": status_counts["NOT_EVALUABLE"],
+            "universe_note": "The calculation covers the latest indicator-snapshot universe, not every NSE listing. Suspended, newly listed or sparse-history symbols may be NOT_EVALUABLE.",
+        },
+        "note": "Research signal only. No order is placed; execution remains manual.",
+    }
+
+
+@router.get("/api/v1/screener/diagnostics", tags=["dashboard", "data-quality"])
+def screener_diagnostics(as_of: date | None = None, series: str = "EQ"):
+    """Explain screener universe, data coverage and liquidity-gate sensitivity."""
+    from sqlalchemy import select, func
+    from app.indicators.engine import indicator_snapshots
+
+    with _market_engine().connect() as conn:
+        latest = conn.execute(select(func.max(indicator_snapshots.c.trade_date)).where(
+            indicator_snapshots.c.series == series.upper(),
+            indicator_snapshots.c.trade_date <= as_of if as_of else True,
+        )).scalar_one_or_none()
+        if latest is None:
+            raise HTTPException(404, "No indicator snapshots available")
+        rows = conn.execute(select(
+            indicator_snapshots.c.symbol,
+            indicator_snapshots.c.close,
+            indicator_snapshots.c.avg_volume_20,
+        ).where(
+            indicator_snapshots.c.series == series.upper(),
+            indicator_snapshots.c.trade_date == latest,
+        )).mappings().all()
+
+    thresholds = [500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000,
+                  20_000_000, 50_000_000]
+    counts = {str(value): 0 for value in thresholds}
+    missing_turnover = 0
+    evaluated = 0
+    for row in rows:
+        close = float(row["close"]) if row["close"] is not None else None
+        volume = float(row["avg_volume_20"]) if row["avg_volume_20"] is not None else None
+        turnover = close * volume if close is not None and volume is not None else None
+        if turnover is None:
+            missing_turnover += 1
+            continue
+        evaluated += 1
+        for threshold in thresholds:
+            if turnover >= threshold:
+                counts[str(threshold)] += 1
+
+    return {
+        "as_of": latest.isoformat(),
+        "series": series.upper(),
+        "indicator_universe_count": len(rows),
+        "liquidity_evaluable_count": evaluated,
+        "liquidity_unknown_count": missing_turnover,
+        "turnover_proxy": "avg_volume_20 * latest close; not true average traded value",
+        "liquidity_threshold_sensitivity_inr": [
+            {"minimum_turnover_inr": threshold, "eligible_count": counts[str(threshold)],
+             "rejected_count": evaluated - counts[str(threshold)]}
+            for threshold in thresholds
+        ],
+        "important_limitations": [
+            "Universe is the set of symbols with indicator snapshots on the selected date, not necessarily every current NSE EQ listing.",
+            "This diagnostic does not count symbols excluded before indicator generation.",
+            "The existing screener's default minimum turnover is INR 20,000,000 (INR 2 crore).",
+            "The screener API limit and frontend display limit can further reduce visible rows.",
+        ],
+    }
+
+
+
+@router.get("/api/v1/market/multi-strategy-shortlist", tags=["dashboard", "strategies"])
+def multi_strategy_shortlist(as_of: date | None = None, series: str = "EQ",
+                             min_confirmations: int = 1, limit: int = 100):
+    """Cross-strategy shortlist with raw statuses and transparent confluence tiers."""
+    from sqlalchemy import select, func
+    from app.indicators.engine import indicator_snapshots
+    from app.strategies.engine import strategy_signals
+
+    if min_confirmations < 1 or min_confirmations > 4:
+        raise HTTPException(400, "min_confirmations must be between 1 and 4")
+    if limit < 1 or limit > 500:
+        raise HTTPException(400, "limit must be between 1 and 500")
+
+    strategy_codes = {
+        "minervini": "MINERVINI_TREND_TEMPLATE",
+        "weinstein": "WEINSTEIN_STAGE_ANALYSIS",
+        "traderlion_rs": "TRADERLION_RS_LEADERSHIP",
+        "vcp": "VCP_BREAKOUT",
+    }
+    with _market_engine().connect() as conn:
+        latest = conn.execute(select(func.max(indicator_snapshots.c.trade_date)).where(
+            indicator_snapshots.c.series == series.upper(),
+            indicator_snapshots.c.trade_date <= as_of if as_of else True,
+        )).scalar_one_or_none()
+        if latest is None:
+            raise HTTPException(404, "No indicator snapshots available")
+        snapshots = conn.execute(select(
+            indicator_snapshots.c.symbol, indicator_snapshots.c.close,
+            indicator_snapshots.c.rs_percentile, indicator_snapshots.c.pct_from_52w_high,
+        ).where(
+            indicator_snapshots.c.series == series.upper(),
+            indicator_snapshots.c.trade_date == latest,
+        )).mappings().all()
+        signals = conn.execute(select(
+            strategy_signals.c.symbol, strategy_signals.c.strategy_code,
+            strategy_signals.c.status, strategy_signals.c.stage,
+            strategy_signals.c.score, strategy_signals.c.explanation,
+            strategy_signals.c.conditions_json,
+        ).where(
+            strategy_signals.c.series == series.upper(),
+            strategy_signals.c.signal_date == latest,
+            strategy_signals.c.strategy_code.in_(list(strategy_codes.values())),
+        )).mappings().all()
+
+    by_symbol = {}
+    for row in signals:
+        name = next((key for key, code in strategy_codes.items() if code == row["strategy_code"]), None)
+        if name:
+            by_symbol.setdefault(row["symbol"], {})[name] = {
+                "status": row["status"], "stage": row["stage"],
+                "score": float(row["score"]) if row["score"] is not None else None,
+                "explanation": row["explanation"], "conditions": row["conditions_json"],
+            }
+
+    candidates = []
+    for snap in snapshots:
+        symbol = snap["symbol"]
+        raw = by_symbol.get(symbol, {})
+        statuses = {name: raw.get(name, {}).get("status", "UNKNOWN") for name in strategy_codes}
+        confirmations = []
+        if statuses["minervini"] == "PASS":
+            confirmations.append("MINERVINI")
+        if statuses["weinstein"] == "STAGE_2":
+            confirmations.append("WEINSTEIN_STAGE_2")
+        if statuses["traderlion_rs"] == "PASS":
+            confirmations.append("TRADERLION_RS")
+        if statuses["vcp"] in {"SETUP", "BREAKOUT"}:
+            confirmations.append("VCP_" + statuses["vcp"])
+
+        count = len(confirmations)
+        if count >= 3 and "MINERVINI" in confirmations and "WEINSTEIN_STAGE_2" in confirmations:
+            tier = "TIER_1_STRONG_CONFLUENCE"
+        elif count >= 2:
+            tier = "TIER_2_DEVELOPING_LEADER"
+        elif count == 1:
+            tier = "TIER_3_WATCHLIST"
+        else:
+            tier = "NO_CONFLUENCE"
+
+        if count >= min_confirmations:
+            candidates.append({
+                "symbol": symbol, "close": float(snap["close"]),
+                "rs_percentile": float(snap["rs_percentile"]) if snap["rs_percentile"] is not None else None,
+                "pct_from_52w_high": float(snap["pct_from_52w_high"]) if snap["pct_from_52w_high"] is not None else None,
+                "confluence_count": count, "confluence": confirmations,
+                "tier": tier, "strategies": {name: raw.get(name, {
+                    "status": "UNKNOWN", "stage": None, "score": None,
+                    "explanation": "No signal row for this symbol/date.", "conditions": [],
+                }) for name in strategy_codes},
+            })
+
+    tier_order = {"TIER_1_STRONG_CONFLUENCE": 0, "TIER_2_DEVELOPING_LEADER": 1,
+                  "TIER_3_WATCHLIST": 2, "NO_CONFLUENCE": 3}
+    candidates.sort(key=lambda row: (tier_order[row["tier"]], -row["confluence_count"],
+                                     -(row["rs_percentile"] if row["rs_percentile"] is not None else -1)))
+    return {
+        "as_of": latest.isoformat(), "series": series.upper(),
+        "count": min(limit, len(candidates)), "total_candidates": len(candidates),
+        "min_confirmations": min_confirmations, "candidates": candidates[:limit],
+        "tier_rules": {
+            "TIER_1_STRONG_CONFLUENCE": "At least 3 confirmations including Minervini PASS and Weinstein STAGE_2.",
+            "TIER_2_DEVELOPING_LEADER": "At least 2 confirmations.",
+            "TIER_3_WATCHLIST": "Exactly 1 confirmation.",
+            "NO_CONFLUENCE": "No qualifying confirmations (not returned with default min_confirmations=1).",
+        },
+        "notes": [
+            "Raw PASS/FAIL/UNKNOWN and Weinstein stage values are retained; missing rows are not treated as failures.",
+            "These are research shortlist tiers, not probability estimates or automatic trade recommendations.",
+            "No broker orders are placed; execution remains manual only.",
+        ],
+    }
