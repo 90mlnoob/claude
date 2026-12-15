@@ -120,6 +120,14 @@ def _index_code(index_name: str) -> str:
     return code
 
 
+def _effective_index_start(requested_from: date, latest_existing: date | None, *,
+                           full_history: bool) -> date:
+    """Choose the fetch start without letting existing rows block explicit backfills."""
+    if full_history or latest_existing is None:
+        return requested_from
+    return max(requested_from, latest_existing - timedelta(days=10))
+
+
 def fetch_index_history_in_chunks(capital_market: Any, *, index_name: str,
                                     from_date: date, to_date: date,
                                     chunk_days: int = 60) -> tuple[list[dict[str, Any]], int]:
@@ -140,26 +148,38 @@ def fetch_index_history_in_chunks(capital_market: Any, *, index_name: str,
     has_started = False
     while cursor <= to_date:
         remaining_days = (to_date - cursor).days
-        # Keep the final request at least two dates wide because nselib's
-        # internal loop skips requests where from_date == to_date.
-        span = remaining_days if remaining_days <= chunk_days else chunk_days - 1
-        chunk_end = min(cursor + timedelta(days=span), to_date)
+        # nselib skips a one-calendar-day request. For a range containing
+        # only one date, query the preceding day too and retain the target date.
+        if remaining_days == 0:
+            request_start = cursor - timedelta(days=1)
+            chunk_end = cursor
+        else:
+            request_start = cursor
+            window_days = min(chunk_days, remaining_days + 1)
+            # Prefer a 61-day window over leaving an unrequestable one-day tail.
+            if remaining_days + 1 - window_days == 1:
+                window_days += 1
+            chunk_end = cursor + timedelta(days=window_days - 1)
         frame = capital_market.index_data(
             index=index_name,
-            from_date=cursor.strftime("%d-%m-%Y"),
+            from_date=request_start.strftime("%d-%m-%Y"),
             to_date=chunk_end.strftime("%d-%m-%Y"),
         )
         rows = normalize_index_history(frame)
         chunks += 1
 
+        requested_rows = []
         for row in rows:
             row_date = date.fromisoformat(row["date"])
-            if row_date < cursor or row_date > chunk_end:
+            if row_date < request_start or row_date > chunk_end:
                 raise ValueError(
                     f"{index_name}: API returned {row['date']} outside requested "
-                    f"window {cursor.isoformat()} to {chunk_end.isoformat()}"
+                    f"window {request_start.isoformat()} to {chunk_end.isoformat()}"
                 )
-            combined[row["date"]] = row
+            if cursor <= row_date <= chunk_end:
+                requested_rows.append(row)
+                combined[row["date"]] = row
+        rows = requested_rows
 
         if rows:
             has_started = True
@@ -174,7 +194,8 @@ def fetch_index_history_in_chunks(capital_market: Any, *, index_name: str,
 
 
 def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
-                              index_names: list[str] | None = None) -> dict[str, Any]:
+                              index_names: list[str] | None = None,
+                              full_history: bool = False) -> dict[str, Any]:
     try:
         from nselib import capital_market, indices  # type: ignore
     except ImportError as exc:
@@ -191,7 +212,9 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
                 latest_existing = conn.execute(
                     select(func.max(index_ohlcv.c.trade_date)).where(index_ohlcv.c.index_code == code)
                 ).scalar_one_or_none()
-            index_from = max(from_date, latest_existing - timedelta(days=10)) if latest_existing else from_date
+            index_from = _effective_index_start(
+                from_date, latest_existing, full_history=full_history
+            )
             rows, chunks = fetch_index_history_in_chunks(
                 capital_market, index_name=name,
                 from_date=index_from, to_date=to_date,
@@ -254,11 +277,19 @@ def main() -> None:
     parser.add_argument("--from-date", required=True, help="YYYY-MM-DD")
     parser.add_argument("--to-date", default=date.today().isoformat(), help="YYYY-MM-DD")
     parser.add_argument("--indices", default=None, help="Optional comma-separated exact NSE sector index names")
+    parser.add_argument(
+        "--full-history", action="store_true",
+        help="Ignore existing index history and fetch the entire requested date range",
+    )
     args = parser.parse_args()
     try:
         names = [x.strip() for x in args.indices.split(",") if x.strip()] if args.indices else None
-        result = sync_sector_index_history(from_date=date.fromisoformat(args.from_date),
-                                           to_date=date.fromisoformat(args.to_date), index_names=names)
+        result = sync_sector_index_history(
+            from_date=date.fromisoformat(args.from_date),
+            to_date=date.fromisoformat(args.to_date),
+            index_names=names,
+            full_history=args.full_history,
+        )
         print(result)
     except Exception as exc:
         print(f"Sector index history sync failed: {exc}", file=sys.stderr)

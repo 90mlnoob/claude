@@ -106,3 +106,58 @@ def test_chunked_fetch_allows_pre_inception_empty_windows():
     )
     assert rows
     assert rows[0]["date"] >= "2025-03-02"
+
+
+from app.data.nse_sector_index_history import _effective_index_start
+
+
+def test_full_history_uses_requested_start_even_when_newer_rows_exist():
+    requested = date(2025, 1, 1)
+    latest_existing = date(2026, 4, 16)
+
+    assert _effective_index_start(
+        requested, latest_existing, full_history=True
+    ) == requested
+
+
+def test_incremental_history_keeps_ten_day_overlap():
+    requested = date(2025, 1, 1)
+    latest_existing = date(2026, 4, 16)
+
+    assert _effective_index_start(
+        requested, latest_existing, full_history=False
+    ) == date(2026, 4, 6)
+
+
+def test_full_history_without_existing_rows_uses_requested_start():
+    requested = date(2025, 1, 1)
+
+    assert _effective_index_start(
+        requested, None, full_history=True
+    ) == requested
+
+
+def test_chunked_fetch_handles_one_day_final_window():
+    api = _FakeIndexApi()
+    rows, chunks = fetch_index_history_in_chunks(
+        api, index_name="Nifty Auto",
+        from_date=date(2025, 1, 1), to_date=date(2025, 3, 2),
+        chunk_days=60,
+    )
+
+    assert rows[-1]["date"] == "2025-03-02"
+    assert chunks == 1
+    assert (api.calls[0][2] - api.calls[0][1]).days == 61
+
+
+def test_chunked_fetch_handles_single_requested_date():
+    api = _FakeIndexApi()
+    target = date(2025, 3, 3)
+    rows, chunks = fetch_index_history_in_chunks(
+        api, index_name="Nifty Auto", from_date=target, to_date=target,
+    )
+
+    assert chunks == 1
+    assert rows[-1]["date"] == target.isoformat()
+    assert api.calls[0][1] == target - timedelta(days=1)
+    assert api.calls[0][2] == target
