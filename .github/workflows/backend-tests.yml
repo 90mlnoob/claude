@@ -39,3 +39,5 @@ jobs:
           python -m pip install -e ".[dev]"
       - name: Run test suite
         run: python -m pytest -q
+      - name: Validate dashboard JavaScript syntax
+        run: node --check ../frontend/app.js
