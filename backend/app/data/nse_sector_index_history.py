@@ -1,8 +1,9 @@
-"""Import official NSE sector-index daily OHLCV using nselib.
+"""Import official NSE sector-index daily OHLCV with a two-source history fallback.
 
-Index constituent snapshots come from nselib.indices; historical index bars come
-from nselib.capital_market.index_data. The importer persists through the existing
-market_indices/index_ohlcv pipeline and is safe to rerun for overlapping dates.
+Index constituent snapshots come from nselib.indices. Historical index bars use
+nselib.capital_market.index_data first, then the Nifty Indices historical OHLC
+endpoint when nselib returns incomplete or empty data. The importer persists
+through the existing market_indices/index_ohlcv pipeline and is safe to rerun.
 """
 from __future__ import annotations
 
@@ -11,6 +12,8 @@ import csv
 import re
 import sys
 import tempfile
+import json
+import urllib.request
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -48,7 +51,7 @@ def _date_value(value: Any) -> str:
     if hasattr(value, "strftime"):
         return value.strftime("%Y-%m-%d")
     raw = str(value).strip()
-    for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%b-%y"):
+    for fmt in ("%d-%b-%Y", "%d %b %Y", "%d-%m-%Y", "%Y-%m-%d", "%d/%m/%Y", "%d-%b-%y"):
         try:
             return datetime.strptime(raw[:11], fmt).strftime("%Y-%m-%d")
         except ValueError:
@@ -72,7 +75,7 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
     # LOW_INDEX_VAL, CLOSE_INDEX_VAL, TRADED_QTY, TURN_OVER). Keep the
     # human-readable aliases too because older nselib releases used them.
     aliases = {
-        "date": ("index date", "date", "trade date", "timestamp", "index"),
+        "date": ("historical date", "index date", "date", "trade date", "timestamp", "index"),
         "open": ("open index value", "open index val", "open", "open index"),
         "high": ("high index value", "high index val", "high", "high index"),
         "low": ("low index value", "low index val", "low", "low index"),
@@ -110,6 +113,98 @@ def normalize_index_history(frame: Any) -> list[dict[str, Any]]:
         })
     unique = {r["date"]: r for r in output}
     return [unique[k] for k in sorted(unique)]
+
+
+
+_NIFTYINDICES_INDEX_NAMES = {
+    "Nifty Chemicals": "NIFTY CHEMICALS",
+    "Nifty Healthcare": "NIFTY HEALTHCARE",
+    "Nifty Oil and Gas": "NIFTY OIL & GAS",
+    "Nifty500 Healthcare": "NIFTY500 HEALTHCARE",
+    "Nifty MidSmall IT & Telecom": "NIFTY MIDSMALL IT & TELECOM",
+}
+
+
+def _niftyindices_index_name(index_name: str) -> str:
+    """Resolve the display names used by nselib to Nifty Indices API names."""
+    return _NIFTYINDICES_INDEX_NAMES.get(index_name, index_name.upper())
+
+
+def fetch_niftyindices_history_in_chunks(
+    index_name: str, *, from_date: date, to_date: date,
+    chunk_days: int = 365, opener=None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Fetch official Nifty Indices price-index OHLC as a fallback to nselib.
+
+    The Nifty Indices historical-data page uses an ASP.NET JSON endpoint.
+    It provides OHLC but not volume or turnover. Requests are limited to
+    one year, so long ranges are split into inclusive windows.
+    """
+    if chunk_days < 2 or chunk_days > 365:
+        raise ValueError("chunk_days must be between 2 and 365")
+    if to_date < from_date:
+        raise ValueError("to_date must be on or after from_date")
+
+    api_name = _niftyindices_index_name(index_name)
+    open_url = opener or urllib.request.urlopen
+    endpoint = (
+        "https://www.niftyindices.com/Backpage.aspx/"
+        "getHistoricaldatatabletoString"
+    )
+    headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "X-Requested-With": "XMLHttpRequest",
+        "Origin": "https://www.niftyindices.com",
+        "Referer": "https://www.niftyindices.com/reports/historical-data",
+        "User-Agent": "Mozilla/5.0 (compatible; NSEMarketResearch/1.0)",
+    }
+
+    combined: dict[str, dict[str, Any]] = {}
+    cursor = from_date
+    chunks = 0
+    while cursor <= to_date:
+        window_days = min(chunk_days, (to_date - cursor).days + 1)
+        chunk_end = cursor + timedelta(days=window_days - 1)
+        start_text = cursor.strftime("%d-%b-%Y")
+        end_text = chunk_end.strftime("%d-%b-%Y")
+        cinfo = (
+            "{'name':'" + api_name + "','startDate':'" + start_text
+            + "','endDate':'" + end_text + "','indexName':'" + api_name + "'}"
+        )
+        body = json.dumps({"cinfo": cinfo}).encode("utf-8")
+        request = urllib.request.Request(
+            endpoint, data=body, headers=headers, method="POST"
+        )
+        with open_url(request, timeout=45) as response:
+            payload = json.loads(response.read().decode("utf-8"))
+
+        # The endpoint has returned both ASP.NET's {"d": "..."} wrapper
+        # and a direct JSON array in different deployments.
+        if isinstance(payload, dict) and "d" in payload:
+            payload = payload["d"]
+            if isinstance(payload, str):
+                payload = json.loads(payload) if payload not in {"", "false"} else []
+        if payload is None or payload is False:
+            payload = []
+        if not isinstance(payload, list):
+            raise ValueError(
+                f"Nifty Indices returned an unexpected payload for {index_name}: "
+                f"{type(payload).__name__}"
+            )
+
+        rows = normalize_index_history(payload)
+        for row in rows:
+            row_date = date.fromisoformat(row["date"])
+            if row_date < cursor or row_date > chunk_end:
+                raise ValueError(
+                    f"Nifty Indices returned {row['date']} outside requested "
+                    f"window {cursor.isoformat()} to {chunk_end.isoformat()}"
+                )
+            combined[row["date"]] = row
+        chunks += 1
+        cursor = chunk_end + timedelta(days=1)
+
+    return [combined[key] for key in sorted(combined)], chunks
 
 
 def _index_code(index_name: str) -> str:
@@ -215,13 +310,31 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
             index_from = _effective_index_start(
                 from_date, latest_existing, full_history=full_history
             )
-            rows, chunks = fetch_index_history_in_chunks(
-                capital_market, index_name=name,
-                from_date=index_from, to_date=to_date,
-            )
-            if not rows:
-                raise ValueError("No historical index rows returned")
-            with tempfile.NamedTemporaryFile("w", newline="", suffix=".csv", encoding="utf-8", delete=False) as handle:
+            nselib_error = None
+            try:
+                rows, chunks = fetch_index_history_in_chunks(
+                    capital_market, index_name=name,
+                    from_date=index_from, to_date=to_date,
+                )
+                if not rows:
+                    raise ValueError("No historical index rows returned")
+                source_provider = "nselib"
+            except Exception as exc:
+                # A second official source is used only when nselib cannot
+                # provide a complete, valid OHLC history for this index.
+                nselib_error = exc
+                rows, chunks = fetch_niftyindices_history_in_chunks(
+                    name, from_date=index_from, to_date=to_date,
+                )
+                if not rows:
+                    raise ValueError(
+                        f"nselib failed ({nselib_error}); Nifty Indices returned no rows"
+                    )
+                source_provider = "niftyindices"
+            with tempfile.NamedTemporaryFile(
+                "w", newline="", suffix=".csv", prefix=f"{source_provider}_",
+                encoding="utf-8", delete=False
+            ) as handle:
                 writer = csv.DictWriter(handle, fieldnames=["date", "open", "high", "low", "close", "volume", "turnover"])
                 writer.writeheader()
                 writer.writerows(rows)
@@ -232,7 +345,8 @@ def sync_sector_index_history(*, from_date: date, to_date: date, engine=None,
             finally:
                 temp_path.unlink(missing_ok=True)
             results.append({"index_name": name, "index_code": code,
-                            "from_date": index_from.isoformat(), "chunks_fetched": chunks, **imported})
+                            "from_date": index_from.isoformat(), "chunks_fetched": chunks,
+                            "source_provider": source_provider, **imported})
         except Exception as exc:
             errors.append({"index_name": name, "error": str(exc)[:500]})
     if not results:
