@@ -119,7 +119,7 @@ _NIFTYINDICES_INDEX_NAMES = {
     "Nifty Chemicals": "NIFTY CHEMICALS",
     "Nifty Healthcare": "NIFTY HEALTHCARE",
     "Nifty Oil and Gas": "NIFTY OIL & GAS",
-    "Nifty500 Healthcare": "NIFTY500 HEALTH",
+    "Nifty500 Healthcare": "NIFTY500 HEALTHCARE",
     "Nifty MidSmall IT & Telecom": "NIFTY MIDSMALL IT & TELECOM",
 }
 
