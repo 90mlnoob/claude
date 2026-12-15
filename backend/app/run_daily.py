@@ -129,7 +129,8 @@ def run_daily(*, batch_size: int = 250, end_date: date | None = None) -> dict[st
     try:
         logger.info("Stage 3/7: syncing NSE sector and broad-market constituent snapshots")
         sector_sync_report["constituents"] = sync_nse_universe(
-            categories=["SectoralIndices", "BroadMarketIndices"], engine=engine
+            categories=["SectoralIndices", "BroadMarketIndices"], engine=engine,
+            snapshot_date=latest_eq
         )
     except Exception as exc:
         logger.warning("NSE constituent sync failed; continuing core pipeline: %s", exc)
