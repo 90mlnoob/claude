@@ -152,3 +152,62 @@ def test_broker_cost_estimator_api():
     assert body["charges_inr"]["brokerage"] == 0
     assert body["estimated_total_charges_inr"] > 0
 
+
+
+def test_rs_blue_dots_api_uses_latest_indicator_universe_and_returns_diagnostics(monkeypatch):
+    from datetime import date, datetime, timedelta
+    from sqlalchemy import create_engine, insert
+    from sqlalchemy.pool import StaticPool
+    from app.api import routes
+    from app.data.bhavcopy import metadata as market_metadata, daily_ohlcv
+    from app.indicators.engine import metadata as indicator_metadata, index_ohlcv, indicator_snapshots
+
+    engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+    market_metadata.create_all(engine)
+    indicator_metadata.create_all(engine)
+    start = date(2025, 1, 1)
+    benchmark_rows = []
+    stock_rows = []
+    for i in range(261):
+        day = start + timedelta(days=i)
+        benchmark_close = 125.0 if i == 100 else 100.0
+        stock_close = 120.0 if i == 100 else 115.0 if i == 259 else 114.0 if i == 260 else 100.0
+        benchmark_rows.append({
+            "trade_date": day, "index_code": "NIFTY_50", "open": benchmark_close,
+            "high": benchmark_close, "low": benchmark_close, "close": benchmark_close,
+            "recorded_at": datetime(2026, 1, 1),
+        })
+        stock_rows.append({
+            "trade_date": day, "symbol": "LEADER", "series": "EQ", "open": stock_close,
+            "high": stock_close, "low": stock_close, "close": stock_close, "volume": 10000,
+            "source_format": "TEST", "ingested_at": datetime(2026, 1, 1),
+        })
+    with engine.begin() as conn:
+        conn.execute(insert(index_ohlcv), benchmark_rows)
+        conn.execute(insert(daily_ohlcv), stock_rows)
+        conn.execute(insert(indicator_snapshots).values(
+            trade_date=start + timedelta(days=260), symbol="LEADER", series="EQ",
+            price_basis="RAW", close=114, history_bars=261, weekly_history_bars=52,
+            benchmark_code="NIFTY_50", calculation_version="test",
+            calculated_at=datetime(2026, 1, 1),
+        ))
+    monkeypatch.setattr(routes, "_market_engine", lambda: engine)
+
+    response = client.get("/api/v1/market/rs-blue-dots?active_sessions=10&lookback_sessions=252")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["count"] == 1
+    assert payload["signals"][0]["symbol"] == "LEADER"
+    assert payload["signals"][0]["status"] == "BLUE_DOT"
+    assert payload["counts"]["BLUE_DOT"] == 1
+    assert payload["indicator_universe_count"] == 1
+    assert payload["data_quality"]["benchmark_sessions"] == 261
+
+
+def test_rs_blue_dots_api_validates_window_and_pagination():
+    response = client.get("/api/v1/market/rs-blue-dots?active_sessions=0")
+    assert response.status_code == 400
+    response = client.get("/api/v1/market/rs-blue-dots?limit=1001")
+    assert response.status_code == 400
+    response = client.get("/api/v1/market/rs-blue-dots?offset=-1")
+    assert response.status_code == 400
