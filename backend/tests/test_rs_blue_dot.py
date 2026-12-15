@@ -7,15 +7,15 @@ def _rows():
     start = date(2025, 1, 1)
     benchmark = []
     stocks = []
-    for i in range(252):
+    for i in range(261):
         day = start + timedelta(days=i)
         benchmark.append({"trade_date": day, "close": 100.0})
         price = 100.0
         if i == 100:
             price = 120.0  # Prior stock-price high.
-        if i == 250:
+        if i == 255:
             price = 115.0  # RS line reaches a new high before price does.
-        if i == 251:
+        if i == 260:
             price = 114.0
         stocks.append({"trade_date": day, "symbol": "LEADER", "close": price})
     return stocks, benchmark
@@ -35,7 +35,7 @@ def test_blue_dot_expires_after_active_window():
     stocks, benchmark = _rows()
     # Move the RS-line high outside the configured recent-event window.
     for i, row in enumerate(stocks):
-        if i >= 242:
+        if i >= 256:
             row["close"] = 110.0 - (i - 242) * 0.1
     result = calculate_blue_dots(stocks, benchmark, active_sessions=5)
     assert result[0]["status"] == "INACTIVE"
