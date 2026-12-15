@@ -150,6 +150,7 @@ def normalize_constituents(frame: Any, *, index_name: str, category: str,
         output.append({
             "snapshot_date": snapshot_date,
             "index_code": _index_code(index_name, category),
+            "index_category": category,
             "symbol": symbol,
             "series": series,
             "company_name": str(values["company_name"]).strip() if values["company_name"] else None,
@@ -221,7 +222,7 @@ def persist_snapshot(engine, rows: list[dict[str, Any]], *, categories: list[str
         index_meta[row["index_code"]] = {
             "index_code": row["index_code"],
             "index_name": row["sector_name"] or row["index_code"].split("_", 1)[-1].replace("_", " "),
-            "index_category": next((c for c in categories if row["index_code"].startswith(c.upper() + "_")), "UNKNOWN"),
+            "index_category": row.get("index_category") or ("SectoralIndices" if row.get("sector_name") else "UNKNOWN"),
             "source_name": row["source_name"], "is_active": 1,
             "last_seen_snapshot_date": snapshot_date, "updated_at": started,
         }
@@ -237,7 +238,11 @@ def persist_snapshot(engine, rows: list[dict[str, Any]], *, categories: list[str
     try:
         with engine.begin() as conn:
             _upsert(conn, index_catalog, list(index_meta.values()), ("index_code",))
-            _upsert(conn, index_memberships, rows,
+            membership_rows = [
+                {key: value for key, value in row.items() if key != "index_category"}
+                for row in rows
+            ]
+            _upsert(conn, index_memberships, membership_rows,
                     ("snapshot_date", "index_code", "symbol", "series"))
             _upsert(conn, universe_symbols, symbols, ("snapshot_date", "symbol", "series"))
             conn.execute(sync_runs.update().where(sync_runs.c.id == run_id).values(
