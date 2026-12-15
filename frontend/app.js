@@ -19,14 +19,18 @@ async function refresh(){const q=dateQuery();const messages=[];$('regime').textC
 }
 
 let blueDotOffset=0;
-function moneyInr(value){return '₹'+Number(value||0).toLocaleString('en-IN',{maximumFractionDigits:0})}
+function moneyInr(value){return value==null||!Number.isFinite(Number(value))?'—':'₹'+Number(value).toLocaleString('en-IN',{maximumFractionDigits:2})}
 function renderBlueDots(data,append=false){
  const root=$('blueDots');if(!append)root.innerHTML='';const rows=data.signals||[];
  if(!rows.length&&!append){root.textContent=data.counts?.BLUE_DOT===0?'No active Blue Dot signals for this date and configuration.':'No matching rows.';return}
  for(const x of rows){const row=document.createElement('div');row.className='research-row';
   const main=document.createElement('div');main.className='research-row-main';const symbol=document.createElement('strong');symbol.textContent=x.symbol;const tag=document.createElement('span');tag.className='research-tag '+(x.status==='BLUE_DOT'?'tag-active':'');tag.textContent=x.status;main.append(symbol,tag);
-  const meta=document.createElement('p');meta.className='research-meta';meta.textContent=x.sessions_since_rs_high==null?'Insufficient matched sessions':`RS high ${x.sessions_since_rs_high} session(s) ago · ${x.pct_below_price_52w_high}% below price high`;
-  const values=document.createElement('p');values.className='research-meta';values.textContent=`Close ${moneyInr(x.price_close)} · 252-session high ${moneyInr(x.price_252_session_high)} · RS line ${x.rs_line??'—'}`;
+  const meta=document.createElement('p');meta.className='research-meta';
+  if(x.status==='NOT_EVALUABLE')meta.textContent=`Matched sessions: ${x.matched_sessions??0} / ${x.required_sessions??'—'} required · ${x.reason||'Insufficient history'}`;
+  else meta.textContent=x.sessions_since_rs_high==null?'No recent RS-line high while price is below its rolling high':`RS high ${x.sessions_since_rs_high} session(s) ago · ${x.pct_below_price_52w_high}% below price high`;
+  const values=document.createElement('p');values.className='research-meta';
+  if(x.status==='NOT_EVALUABLE')values.textContent=`Latest matched close ${moneyInr(x.price_close)} · Partial-window high ${moneyInr(x.price_lookback_high)} · RS line ${x.rs_line??'—'} · As of ${x.as_of??'—'}`;
+  else values.textContent=`Close ${moneyInr(x.price_close)} · 252-session high ${moneyInr(x.price_252_session_high)} · RS line ${x.rs_line??'—'}`;
   row.append(main,meta,values);root.append(row);
  }
 }
@@ -35,7 +39,7 @@ async function refreshBlueDots(append=false){
  const params=new URLSearchParams({lookback_sessions:$('blueDotLookback').value,active_sessions:$('blueDotActive').value,limit:'100',offset:String(blueDotOffset)});
  if($('asOf').value)params.set('as_of',$('asOf').value);
  if($('blueDotIncludeInactive').checked)params.set('include_inactive','true');
- try{const data=await api('/api/v1/market/rs-blue-dots?'+params.toString());$('blueDotSummary').textContent=`As of ${data.as_of} · Universe ${data.indicator_universe_count} · Active ${data.counts.BLUE_DOT} · Inactive ${data.counts.INACTIVE} · Not evaluable ${data.counts.NOT_EVALUABLE} · Benchmark sessions ${data.data_quality.benchmark_sessions}`;renderBlueDots(data,append);blueDotOffset+=data.signals.length;$('loadMoreBlueDots').hidden=blueDotOffset>=data.total}
+ try{const data=await api('/api/v1/market/rs-blue-dots?'+params.toString());const coverage=data.data_quality.matched_session_coverage||{};$('blueDotSummary').textContent=`As of ${data.as_of} · Universe ${data.indicator_universe_count} · Active ${data.counts.BLUE_DOT} · Inactive ${data.counts.INACTIVE} · Not evaluable ${data.counts.NOT_EVALUABLE} · Benchmark sessions ${data.data_quality.benchmark_sessions} · Symbols with stock history ${coverage.symbols_with_stock_rows??'—'} · Symbols with ≥${data.data_quality.required_benchmark_sessions} matched sessions ${coverage.symbols_with_required_sessions??'—'}`;renderBlueDots(data,append);blueDotOffset+=data.signals.length;$('loadMoreBlueDots').hidden=blueDotOffset>=data.total}
  catch(e){$('loadMoreBlueDots').hidden=true;$('blueDotSummary').textContent='Blue Dot API unavailable: '+e.message;root.textContent='Check benchmark history, indicator snapshots and API logs.'}
 }
 function renderConfluence(data){
